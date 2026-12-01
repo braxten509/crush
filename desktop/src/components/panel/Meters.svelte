@@ -158,15 +158,19 @@
   }
   .meter-row.balances {
     padding-top: 0;
+    height: var(--row-height);
+    grid-template-rows: 1fr auto auto auto 1fr;
   }
   .balances .separator {
     margin: 0;
+    grid-row: 1 / -1;
   }
   .balances .cell {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
+    display: grid;
+    grid-row: 2 / 5;
+    grid-template-rows: subgrid;
+    justify-self: center;
+    justify-items: start;
     padding-top: 0;
   }
   .label {

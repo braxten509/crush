@@ -62,6 +62,11 @@ type limitKey struct {
 	account string
 }
 
+type refillBalance struct {
+	count     int
+	expiresAt time.Time
+}
+
 // ponytail: in-process store, so the TUI only sees it in the default
 // (non client/server) mode. The engine reads it through Snapshot and
 // SetLimitsHook (engine-design.md 5.9 e).
@@ -75,8 +80,8 @@ var limitStore struct {
 	readAt map[limitKey]time.Time
 	// lastErr is the last failed refresh since the last reading.
 	lastErr map[limitKey]string
-	// refills is how many free refills an account has (Codex), when read.
-	refills map[limitKey]int
+	// refills holds each Codex account's free refill count and next expiry.
+	refills map[limitKey]refillBalance
 	credits map[limitKey]*codexCredits
 	// asked is when an account's usage was last asked for (refreshLimits),
 	// which a turn's own update never is.
@@ -100,6 +105,7 @@ type KindLimits struct {
 	Account          string // "" for the tool's own login
 	Limits           []Limit
 	Refills          int // free refills left (Codex); 0 when none or unread
+	RefillExpiresAt  time.Time
 	CreditBalance    string
 	UnlimitedCredits bool
 	ReadAt           time.Time // set only by setLimits
@@ -134,14 +140,16 @@ func Snapshot() []KindLimits {
 	})
 	out := make([]KindLimits, 0, len(sorted))
 	for _, k := range sorted {
+		refills := limitStore.refills[k]
 		reading := KindLimits{
-			Kind:    k.kind,
-			Account: k.account,
-			Limits:  slices.Clone(limitStore.byKind[k]),
-			Refills: limitStore.refills[k],
-			ReadAt:  limitStore.readAt[k],
-			Err:     limitStore.lastErr[k],
-			Pending: limitStore.pending[k],
+			Kind:            k.kind,
+			Account:         k.account,
+			Limits:          slices.Clone(limitStore.byKind[k]),
+			Refills:         refills.count,
+			RefillExpiresAt: refills.expiresAt,
+			ReadAt:          limitStore.readAt[k],
+			Err:             limitStore.lastErr[k],
+			Pending:         limitStore.pending[k],
 		}
 		if credits := limitStore.credits[k]; credits != nil {
 			reading.CreditBalance, reading.UnlimitedCredits = credits.Balance, credits.Unlimited
@@ -178,7 +186,7 @@ func forgetKind(kind catwalk.Type) {
 	maps.DeleteFunc(limitStore.fetched, func(k limitKey, _ time.Time) bool { return of(k) })
 	maps.DeleteFunc(limitStore.readAt, func(k limitKey, _ time.Time) bool { return of(k) })
 	maps.DeleteFunc(limitStore.lastErr, func(k limitKey, _ string) bool { return of(k) })
-	maps.DeleteFunc(limitStore.refills, func(k limitKey, _ int) bool { return of(k) })
+	maps.DeleteFunc(limitStore.refills, func(k limitKey, _ refillBalance) bool { return of(k) })
 	maps.DeleteFunc(limitStore.credits, func(k limitKey, _ *codexCredits) bool { return of(k) })
 	maps.DeleteFunc(limitStore.asked, func(k limitKey, _ time.Time) bool { return of(k) })
 	maps.DeleteFunc(limitStore.seeded, func(k limitKey, _ bool) bool { return of(k) })
@@ -380,7 +388,7 @@ func SameLimitModel(kind catwalk.Type, account, a, b string) bool {
 func Refills(kind catwalk.Type, account string) int {
 	limitStore.Lock()
 	defer limitStore.Unlock()
-	return limitStore.refills[limitKey{kind, account}]
+	return limitStore.refills[limitKey{kind, account}].count
 }
 
 // StoreLimits puts limits read elsewhere (the shared engine's reading,
@@ -393,10 +401,21 @@ func StoreLimits(kind catwalk.Type, limits []Limit) bool {
 // StoreAccountLimits is StoreLimits for any account, with its refill
 // count (negative leaves the count as it is).
 func StoreAccountLimits(kind catwalk.Type, account string, limits []Limit, refills int) bool {
+	return StoreAccountLimitsAt(kind, account, limits, refills, time.Time{}, time.Now())
+}
+
+// StoreAccountLimitsAt copies the engine's reading with its original time
+// and refill details so a client cannot save an old reading as new.
+func StoreAccountLimitsAt(kind catwalk.Type, account string, limits []Limit, refills int, expiresAt, readAt time.Time) bool {
 	if len(limits) == 0 {
 		return false
 	}
-	setLimits(limitKey{kind, account}, limits, refills)
+	if readAt.IsZero() {
+		readAt = time.Now()
+	}
+	storeLimitsReading(limitKey{kind, account}, sharedLimits{
+		Limits: limits, Refills: refills, RefillExpiresAt: expiresAt, ReadAt: readAt,
+	})
 	return true
 }
 
@@ -427,7 +446,7 @@ func storeLimitsReading(k limitKey, reading sharedLimits) {
 		limitStore.readAt = map[limitKey]time.Time{}
 	}
 	if limitStore.refills == nil {
-		limitStore.refills = map[limitKey]int{}
+		limitStore.refills = map[limitKey]refillBalance{}
 	}
 	if len(reading.Limits) > 0 {
 		limitStore.byKind[k] = reading.Limits
@@ -435,7 +454,7 @@ func storeLimitsReading(k limitKey, reading sharedLimits) {
 	limitStore.fetched[k] = time.Now()
 	limitStore.readAt[k] = reading.ReadAt
 	if reading.Refills >= 0 {
-		limitStore.refills[k] = reading.Refills
+		limitStore.refills[k] = refillBalance{count: reading.Refills, expiresAt: reading.RefillExpiresAt}
 	}
 	if reading.Credits != nil {
 		if limitStore.credits == nil {
@@ -445,12 +464,10 @@ func storeLimitsReading(k limitKey, reading sharedLimits) {
 	}
 	delete(limitStore.lastErr, k)
 	delete(limitStore.seeded, k)
-	reading.Refills = -1
-	if known, ok := limitStore.refills[k]; ok {
-		reading.Refills = known
-	}
 	reading.ModelsAt = limitStore.modelsAt[k]
 	limitStore.Unlock()
+	// A turn without a refill balance must not overwrite another engine's
+	// newer refill details with the count and expiry cached by this engine.
 	saveLimitsReading(k, reading)
 	limitsChanged(k)
 }
@@ -1128,6 +1145,29 @@ func (s codexSnapshot) limits() []Limit {
 	return limits
 }
 
+type codexRefillSummary struct {
+	Available int `json:"availableCount"`
+	Credits   []struct {
+		Status    string `json:"status"`
+		ExpiresAt int64  `json:"expiresAt"`
+	} `json:"credits"`
+}
+
+// nextExpiry returns the soonest known expiry of an available refill.
+func (r codexRefillSummary) nextExpiry(now time.Time) time.Time {
+	var earliest time.Time
+	if r.Available <= 0 {
+		return earliest
+	}
+	for _, credit := range r.Credits {
+		expiry := unixTime(credit.ExpiresAt)
+		if credit.Status == "available" && expiry.After(now) && (earliest.IsZero() || expiry.Before(earliest)) {
+			earliest = expiry
+		}
+	}
+	return earliest
+}
+
 // fetchCodexLimits reads account/rateLimits/read from a short-lived
 // `codex app-server` on the account; it makes no model request. The
 // account's paid credit balance and free refills come with it.
@@ -1157,20 +1197,15 @@ func fetchCodexLimits(ctx context.Context) ([]Limit, error) {
 		var res struct {
 			RateLimits codexSnapshot            `json:"rateLimits"`
 			ByLimitID  map[string]codexSnapshot `json:"rateLimitsByLimitId"`
-			Refills    *struct {
-				Available int `json:"availableCount"`
-			} `json:"rateLimitResetCredits"`
+			Refills    codexRefillSummary       `json:"rateLimitResetCredits"`
 		}
 		if err := json.Unmarshal(msg.Result, &res); err != nil {
 			return nil, err
 		}
-		refills := 0
-		if res.Refills != nil {
-			refills = res.Refills.Available
-		}
 		windows := res.RateLimits.limits()
-		ReportRefills(ctx, refills)
+		ReportRefills(ctx, res.Refills.Available)
 		if reading, ok := ctx.Value(limitReadingKey{}).(*sharedLimits); ok {
+			reading.RefillExpiresAt = res.Refills.nextExpiry(time.Now())
 			reading.Credits = res.RateLimits.Credits
 			if reading.Credits == nil {
 				reading.Credits = res.ByLimitID["codex"].Credits

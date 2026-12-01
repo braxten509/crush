@@ -106,7 +106,7 @@ func (c *Common) RefreshCLILimits(ctx context.Context, kind catwalk.Type, force 
 		for _, w := range l.Windows {
 			limits = append(limits, cliagent.Limit{Name: w.Name, Used: w.Used, ResetsAt: w.ResetsAt, Model: w.Model})
 		}
-		if cliagent.StoreAccountLimits(catwalk.Type(l.Kind), l.Account, limits, l.Refills) {
+		if cliagent.StoreAccountLimitsAt(catwalk.Type(l.Kind), l.Account, limits, l.Refills, l.RefillExpiresAt, l.ReadAt) {
 			changed = true
 		}
 	}

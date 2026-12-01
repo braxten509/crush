@@ -179,10 +179,11 @@ type LimitWindow struct {
 
 // CLILimits is an AI tool's usage limits as this engine last read them.
 type CLILimits struct {
-	Kind             string        `json:"kind"`                     // catwalk type string of the AI tool
-	Account          string        `json:"account,omitempty"`        // options.accounts ID; empty for the tool's own login
-	Refills          int           `json:"refills,omitempty"`        // free refills left (Codex)
-	CreditBalance    string        `json:"credit_balance,omitempty"` // exact paid credits left (Codex)
+	Kind             string        `json:"kind"`                       // catwalk type string of the AI tool
+	Account          string        `json:"account,omitempty"`          // options.accounts ID; empty for the tool's own login
+	Refills          int           `json:"refills,omitempty"`          // free refills left (Codex)
+	RefillExpiresAt  time.Time     `json:"refill_expires_at,omitzero"` // soonest known free refill expiry (Codex)
+	CreditBalance    string        `json:"credit_balance,omitempty"`   // exact paid credits left (Codex)
 	UnlimitedCredits bool          `json:"unlimited_credits,omitempty"`
 	State            string        `json:"state"`            // "checking" | "ready" | "error"
 	ReadAt           time.Time     `json:"read_at,omitzero"` // when this engine got the reading (UTC); zero until the first

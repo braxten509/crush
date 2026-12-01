@@ -29,6 +29,8 @@
   const rows = $derived(Array.from({ length: Math.ceil(meters.length / perRow) }, (_, i) =>
     meters.slice(i * perRow, (i + 1) * perRow)));
   const columnLines = $derived(!(perRow === 2 && rows.length > 1));
+  const lastRow = $derived(rows.at(-1) ?? []);
+  const ruled = $derived(columnLines && lastRow.length > 1 && lastRow.some((meter) => meter.refill));
   // Each row owns its columns. The two bottom meters in a group of five
   // share the full width with one centered divider.
   function sharesFor(row) {
@@ -39,6 +41,9 @@
     return sharesFor(row).map((share) => `${share}fr`).join(" 31fr ");
   }
   const resets = $derived(meters.some((m) => m.resets));
+  const expiryFormat = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+  const refillExpiry = $derived(Date.parse(refillNow().expiresAt));
+  const refillDate = $derived(refillExpiry > now ? expiryFormat.format(refillExpiry) : "");
 
   // The panel width every meter's label, figure and reset time need whole
   // (owner, 2026-10-20: none may overlap or be cut with "…"; a reset line's
@@ -48,6 +53,7 @@
   let section = $state(null);
   $effect(() => {
     void meters;
+    void refillDate;
     if (!section) return;
     const measure = () => {
       const cells = [...section.querySelectorAll(".cell")];
@@ -82,7 +88,7 @@
 </script>
 
 <div class="usage-wrap">
-  <section class="usage" class:with-resets={resets} aria-label="Usage" bind:this={section}>
+  <section class="usage" class:with-resets={resets} class:ruled aria-label="Usage" bind:this={section}>
     {#each rows as row, r}
       {#if r > 0}<div class="row-rule" aria-hidden="true"></div>{/if}
       <div class="meter-row" class:later={r > 0} class:halves={meters.length === 5 && r === 1} style:grid-template-columns={columnsFor(r)}>
@@ -93,7 +99,7 @@
           <div class="cell" data-meter={meter.id} style:grid-column={2 * col + 1}>
             <h3 class="label">{meter.label}</h3>
             <p class="value {meter.level}" class:pending={meter.text === "checking…"}>
-              <span>{meter.text}</span>
+              <span>{meter.text}{#if meter.refill && refillDate}{" "}<em class="refill-expiry">(exp. {refillDate})</em>{/if}</span>
               {#if meter.level}<span class="visually-hidden">{meter.level === "out" ? "almost used up" : "running low"}</span>{/if}
             </p>
             {#if meter.bar !== false}<div class="meter" role="meter" aria-label="{meter.label} left" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(meter.left)}>
@@ -178,6 +184,12 @@
   .value.pending {
     align-items: center;
     font: var(--t-small);
+    color: var(--slate);
+  }
+  .refill-expiry {
+    margin-inline-start: calc(4 * var(--px));
+    font: var(--t-small);
+    font-style: italic;
     color: var(--slate);
   }
   .meter {

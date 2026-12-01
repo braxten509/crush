@@ -75,7 +75,12 @@ function windowsNow(now) {
 // meters' "Use one" button.
 export function refillNow() {
   const reading = readingNow();
-  return { kind: reading?.kind ?? "", account: reading?.account ?? "", count: Number(reading?.refills) || 0 };
+  return {
+    kind: reading?.kind ?? "",
+    account: reading?.account ?? "",
+    count: Number(reading?.refills) || 0,
+    expiresAt: reading?.refill_expires_at ?? "",
+  };
 }
 
 const creditFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });

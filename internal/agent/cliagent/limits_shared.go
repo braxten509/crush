@@ -72,12 +72,13 @@ func freshLimits(ctx context.Context) context.Context {
 // sharedLimits is one account's reading, or its refusal, as an engine
 // shares it.
 type sharedLimits struct {
-	Owner   string        `json:"owner"`
-	ReadAt  time.Time     `json:"read_at"`
-	Limits  []Limit       `json:"limits,omitempty"`
-	Refills int           `json:"refills"`
-	Credits *codexCredits `json:"credits,omitempty"`
-	Err     string        `json:"error,omitempty"`
+	Owner           string        `json:"owner"`
+	ReadAt          time.Time     `json:"read_at"`
+	Limits          []Limit       `json:"limits,omitempty"`
+	Refills         int           `json:"refills"`
+	RefillExpiresAt time.Time     `json:"refill_expires_at,omitzero"`
+	Credits         *codexCredits `json:"credits,omitempty"`
+	Err             string        `json:"error,omitempty"`
 	// ModelsAt is when the per-model limits (Claude's weekly Fable one)
 	// were read: only the usage address knows them, and a turn's own
 	// reading carries an older copy.
@@ -230,6 +231,7 @@ func mergeReadings(a, b sharedLimits) (merged sharedLimits, changed bool) {
 		}
 		if b.Refills >= 0 {
 			merged.Refills = b.Refills
+			merged.RefillExpiresAt = b.RefillExpiresAt
 		}
 		if b.Credits != nil {
 			merged.Credits = b.Credits
@@ -305,7 +307,7 @@ func adoptSavedLimits(k limitKey) {
 		limitStore.byKind = map[limitKey][]Limit{}
 	}
 	if limitStore.refills == nil {
-		limitStore.refills = map[limitKey]int{}
+		limitStore.refills = map[limitKey]refillBalance{}
 	}
 	if limitStore.seeded == nil {
 		limitStore.seeded = map[limitKey]bool{}
@@ -315,7 +317,7 @@ func adoptSavedLimits(k limitKey) {
 	if r.ReadAt.After(own.ReadAt) {
 		limitStore.readAt[k] = r.ReadAt
 		if r.Refills >= 0 {
-			limitStore.refills[k] = r.Refills
+			limitStore.refills[k] = refillBalance{count: r.Refills, expiresAt: r.RefillExpiresAt}
 		}
 		if r.Credits != nil {
 			if limitStore.credits == nil {

@@ -71,11 +71,10 @@
         return range.getBoundingClientRect().width;
       };
       cells.forEach((cell, i) => {
-        const need = Math.max(...[".label", ".resets > .main", ".value > span"].map((s) => width(cell.querySelector(s))));
+        const need = Math.max(...[".label", ".resets > .main", ".value > span", ".refill-expiry", ".refill-value"].map((s) => width(cell.querySelector(s))));
         const rowIndex = Math.floor(i / perRow);
         if (rowIndex === balanceRow) {
-          const buttonWidth = cell.querySelector("button")?.getBoundingClientRect().width ?? 0;
-          row = Math.max(row, 2 * (Math.max(need, buttonWidth) + 1) + 1);
+          row = Math.max(row, 2 * (need + 1) + 1);
           return;
         }
         const shares = sharesFor(rowIndex);
@@ -107,15 +106,16 @@
           {/if}
           <div class="cell" data-meter={meter.id} style:grid-column={2 * col + 1}>
             <h3 class="label">{meter.label}</h3>
-            <p class="value {meter.level}" class:pending={meter.text === "checking…"}>
-              <span>{meter.text}{#if meter.refill && refillDate}{" "}<em class="refill-expiry">(exp. {refillDate})</em>{/if}</span>
+            <p class="value {meter.level}" class:pending={meter.text === "checking…"} class:refill-value={meter.refill}>
+              <span>{meter.text}</span>
+              {#if meter.refill}<button type="button" class="use-refill" data-refill-use onclick={() => useRefill(refillNow().kind, refillNow().account)}>Use one</button>{/if}
               {#if meter.level}<span class="visually-hidden">{meter.level === "out" ? "almost used up" : "running low"}</span>{/if}
             </p>
             {#if meter.bar !== false}<div class="meter" role="meter" aria-label="{meter.label} left" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(meter.left)}>
               <span class="fill {meter.level}" style:width="{meter.left}%"></span>
             </div>{/if}
             {#if meter.resets}<p class="resets"><span class="main">{meter.resets}</span>{#if meter.resetsTail}<span class="tail">{meter.resetsTail}</span>{/if}</p>{/if}
-            {#if meter.refill}<button type="button" class="use-refill" data-refill-use onclick={() => useRefill(refillNow().kind, refillNow().account)}>Use one</button>{/if}
+            {#if meter.refill && refillDate}<p class="refill-expiry">exp. {refillDate}</p>{/if}
           </div>
         {/each}
       </div>
@@ -216,10 +216,13 @@
     font: var(--t-small);
     color: var(--slate);
   }
+  .refill-value {
+    gap: calc(10 * var(--px));
+  }
   .refill-expiry {
-    margin-inline-start: calc(4 * var(--px));
+    margin-top: calc(4 * var(--px));
+    white-space: nowrap;
     font: var(--t-small);
-    font-style: italic;
     color: var(--slate);
   }
   .meter {
@@ -272,9 +275,9 @@
     font: var(--t-small);
     color: var(--slate);
   }
-  /* A free refill's button, under its count (owner, 2026-10-21). */
   .use-refill {
-    margin-top: calc(6 * var(--px));
+    align-self: center;
+    flex: none;
     height: calc(26 * var(--px));
     padding: 0 calc(10 * var(--px));
     border: 1px solid var(--rule-control);

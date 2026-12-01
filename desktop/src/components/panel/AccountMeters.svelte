@@ -11,6 +11,7 @@
   // lib/stores/accountmeters.svelte.js reads them.
   import { cliState } from "../../lib/accounts/state.svelte.js";
   import { limitKind } from "../../lib/footer.js";
+  import { AGY } from "../../lib/fallback/blocks.js";
   import { fallback } from "../../lib/fallback/store.svelte.js";
   import { modelData } from "../../lib/models/store.svelte.js";
   import { SPANS, accountGroups, accountMeters, setInUse } from "../../lib/stores/accountmeters.svelte.js";
@@ -58,7 +59,8 @@
     {#each groups as group (group.kind)}
       <div class="group" data-kind={group.kind}>
         {#each group.rows as row (row.id)}
-          <div class="row" class:idle={row.state === "idle"} data-account={row.id} title={[row.email, row.state === "idle" ? "last numbers; this login is idle until it runs again" : ""].filter(Boolean).join(": ") || null}>
+          {@const identity = row.email || (group.kind === AGY ? row.accountName : "")}
+          <div class="row" class:idle={row.state === "idle"} data-account={row.id} title={[identity, row.state === "idle" ? "last numbers; this login is idle until it runs again" : ""].filter(Boolean).join(": ") || null}>
             <span class="name">
               <span class="text">{row.name}</span>{#if row.inUse}<span class="dot" aria-label="in use"></span>{/if}{#if row.state === "idle"}<span class="note">idle</span>{/if}
             </span>

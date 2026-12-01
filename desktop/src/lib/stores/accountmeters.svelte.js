@@ -168,9 +168,10 @@ function partOf(windows, name, now) {
   return { left, level: meterLevel(left) };
 }
 
-// The panel's groups: [{kind, rows: [{id, name, email, inUse, state,
+// The panel's groups: [{kind, rows: [{id, name, accountName, email, inUse, state,
 // parts, families}]}]. name is the row's label, email the email it signed in with, or
-// "" when none is known (shown on hover). parts line up with SPANS, each {left, level} or null.
+// "" when none is known. accountName is the name shown in Settings.
+// parts line up with SPANS, each {left, level} or null.
 // families are the lines under the row, [{name, parts}], one per model
 // family with a limit of its own. state is "ready", "checking" (no reading yet), "error" (the first
 // read failed), "idle" (the last read failed, so the numbers are old: an
@@ -194,6 +195,7 @@ export function accountGroups({ accounts = [], byKind = {}, inUse = { kind: "", 
         return {
           id: a.id,
           name: at === 0 ? tool : `${tool} ${at + 1}`,
+          accountName: a.name || tool,
           email: a.email || ([a.name, a.label].find((n) => String(n ?? "").includes("@")) ?? ""),
           inUse: inUse.kind === kind && (inUse.account ?? "") === a.id,
           state,

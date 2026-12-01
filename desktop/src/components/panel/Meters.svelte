@@ -31,6 +31,8 @@
   const columnLines = $derived(!(perRow === 2 && rows.length > 1));
   const lastRow = $derived(rows.at(-1) ?? []);
   const ruled = $derived(columnLines && lastRow.length > 1 && lastRow.some((meter) => meter.refill));
+  const balanceRow = $derived(rows.length > 1 && lastRow.length === 2 && lastRow.some((m) => m.refill) && lastRow.some((m) => m.id === "credits")
+    ? rows.length - 1 : -1);
   // Each row owns its columns. The two bottom meters in a group of five
   // share the full width with one centered divider.
   function sharesFor(row) {
@@ -38,6 +40,7 @@
     return perRow === 3 ? [116, 115, 114] : Array(perRow).fill(115);
   }
   function columnsFor(row) {
+    if (row === balanceRow) return "1fr 1px 1fr";
     return sharesFor(row).map((share) => `${share}fr`).join(" 31fr ");
   }
   const resets = $derived(meters.some((m) => m.resets));
@@ -69,7 +72,13 @@
       };
       cells.forEach((cell, i) => {
         const need = Math.max(...[".label", ".resets > .main", ".value > span"].map((s) => width(cell.querySelector(s))));
-        const shares = sharesFor(Math.floor(i / perRow));
+        const rowIndex = Math.floor(i / perRow);
+        if (rowIndex === balanceRow) {
+          const buttonWidth = cell.querySelector("button")?.getBoundingClientRect().width ?? 0;
+          row = Math.max(row, 2 * (Math.max(need, buttonWidth) + 1) + 1);
+          return;
+        }
+        const shares = sharesFor(rowIndex);
         const total = shares.reduce((sum, share) => sum + share, 31 * (shares.length - 1));
         row = Math.max(row, ((need + 1) * total) / shares[i % perRow]);
       });
@@ -91,7 +100,7 @@
   <section class="usage" class:with-resets={resets} class:ruled aria-label="Usage" bind:this={section}>
     {#each rows as row, r}
       {#if r > 0}<div class="row-rule" aria-hidden="true"></div>{/if}
-      <div class="meter-row" class:later={r > 0} class:halves={meters.length === 5 && r === 1} style:grid-template-columns={columnsFor(r)}>
+      <div class="meter-row" class:later={r > 0} class:balances={r === balanceRow} class:halves={meters.length === 5 && r === 1} style:grid-template-columns={columnsFor(r)}>
         {#each row as meter, col (meter.id)}
           {#if columnLines && col > 0}
             <span class="separator" class:second={col === 2} style:grid-column={2 * col} aria-hidden="true"></span>
@@ -146,6 +155,19 @@
   }
   .later .separator {
     margin-top: calc(-1 * var(--row-inset));
+  }
+  .meter-row.balances {
+    padding-top: 0;
+  }
+  .balances .separator {
+    margin: 0;
+  }
+  .balances .cell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding-top: 0;
   }
   .label {
     font: var(--t-label);

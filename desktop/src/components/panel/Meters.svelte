@@ -141,7 +141,11 @@
     padding-top: calc(7 * var(--px));
   }
   .meter-row.later {
-    padding-top: calc(21 * var(--px));
+    --row-inset: calc(21 * var(--px));
+    padding-top: var(--row-inset);
+  }
+  .later .separator {
+    margin-top: calc(-1 * var(--row-inset));
   }
   .label {
     font: var(--t-label);

@@ -554,6 +554,8 @@ func TestAGYUsageErrorsTriggerFallback(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		errText    string
+		rpcData    string
+		stayOnAGY  bool
 		knownReset bool
 	}{
 		{
@@ -572,6 +574,16 @@ func TestAGYUsageErrorsTriggerFallback(t *testing.T) {
 		{
 			name:    "empty prepaid balance",
 			errText: "agy: Your organization's prepaid balance is insufficient. Contact your administrator to add funds.",
+		},
+		{
+			name:       "ACP quota error",
+			rpcData:    `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Individual quota reached.","details":"Resets in 51h19m0s."}}`,
+			knownReset: true,
+		},
+		{
+			name:      "ACP unrelated error",
+			rpcData:   `{"error":{"code":500,"message":"Transport closed"},"request":{"prompt":"why was my quota exhausted?"}}`,
+			stayOnAGY: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -594,7 +606,17 @@ func TestAGYUsageErrorsTriggerFallback(t *testing.T) {
 			cfg.Options.Fallback = &config.FallbackOrder{On: true, Blocks: agyOrder}
 			setChatModel(t, c, sid, fallbackModelOf(agyOrder[0]))
 
-			require.True(t, c.fallbackOnOut(t.Context(), sid, errors.New(tc.errText)))
+			err := errors.New(tc.errText)
+			if tc.rpcData != "" {
+				err = replayAGYError(t, tc.rpcData)
+			}
+			switched := c.handleAccountError(t.Context(), sid, fallbackModelOf(agyOrder[0]), err)
+			if tc.stayOnAGY {
+				require.False(t, switched)
+				require.Equal(t, fallbackModelOf(agyOrder[0]), chatModelOf(t, c, sid))
+				return
+			}
+			require.True(t, switched)
 			got := chatModelOf(t, c, sid)
 			require.Equal(t, string(config.TypeClaudeCode), got.Provider)
 			require.Equal(t, "opus", got.Model)
@@ -606,4 +628,33 @@ func TestAGYUsageErrorsTriggerFallback(t *testing.T) {
 			require.Equal(t, tc.knownReset, out.known)
 		})
 	}
+}
+
+// replayAGYError runs the real AGY client against a local ACP peer. Using
+// incoming request IDs lets the client change its initialization sequence.
+func replayAGYError(t *testing.T, data string) error {
+	t.Helper()
+	bin := filepath.Join(os.Getenv("HOME"), ".local", "bin")
+	require.NoError(t, os.MkdirAll(bin, 0o700))
+	const peer = `#!/usr/bin/env python3
+import json, os, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    if "id" not in req:
+        continue
+    reply = {"jsonrpc": "2.0", "id": req["id"]}
+    if req["method"] == "session/prompt":
+        reply["error"] = {"code": -32603, "message": "Internal error", "data": json.loads(os.environ["AGY_TEST_ERROR"])}
+    else:
+        reply["result"] = {"initialize": {"protocolVersion": 1}, "session/new": {"sessionId": "fixture"}}.get(req["method"], {})
+    print(json.dumps(reply), flush=True)
+`
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "agy"), []byte(peer), 0o700))
+	m := cliagent.Model{Kind: config.TypeAGYCLI, ID: "gemini-4-neon-high", Dir: t.TempDir()}
+	err := m.Run(t.Context(), cliagent.Turn{
+		Prompt: "hello", NoTools: true, Env: []string{"AGY_TEST_ERROR=" + data},
+		Emit: func(cliagent.Event) error { return nil },
+	})
+	require.Error(t, err)
+	return err
 }

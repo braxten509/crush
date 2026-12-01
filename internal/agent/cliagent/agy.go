@@ -208,6 +208,9 @@ func agyUsageWarning(text string) (string, bool) {
 	trimmed := strings.TrimSpace(text)
 	rest, ok := strings.CutPrefix(trimmed, "⚠")
 	if !ok {
+		rest, ok = strings.CutPrefix(trimmed, "❌")
+	}
+	if !ok {
 		return "", false
 	}
 	rest = strings.TrimPrefix(rest, "\ufe0f")

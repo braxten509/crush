@@ -267,6 +267,16 @@ func runACPWith(ctx context.Context, m *Model, t Turn, name, bin string, args []
 // handleLine handles one message from the agent other than its requests.
 // done reports that the turn ended, with err.
 func (r *acpRun) handleLine(id string, msg rpcMessage) (done bool, err error, skip bool) {
+	if r.name == "agy" && msg.Method == "" && msg.Error != nil {
+		if reason := r.agyQuotaError(id, msg); reason != "" {
+			msg.Error.Message = reason
+			// A refused account can also fail while opening an existing session.
+			// Retrying with a new session would lose the quota error.
+			if id == acpSessionID {
+				return true, fmt.Errorf("agy: %s", reason), false
+			}
+		}
+	}
 	switch {
 	case msg.Method == "" && strings.HasPrefix(id, "steer-"):
 		done, err = r.handleSteerResponse(id, msg)

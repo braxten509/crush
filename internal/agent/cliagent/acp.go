@@ -138,9 +138,10 @@ type acpRun struct {
 	// once. The message is shown at the next step boundary after that.
 	// usage adds up the answers to AGY's prompts: each covers only its own
 	// part of the turn.
-	usage     fantasy.Usage
-	firstDone bool // AGY answered the turn's first prompt
-	// warnRaw and warnMsg hold an AGY out-of-usage warning chunk until a
+	usage      fantasy.Usage
+	firstDone  bool // AGY answered the current main prompt
+	agyRetried bool
+	// warnRaw and warnMsg hold an AGY turn warning chunk until a
 	// later update proves the turn kept going, or the prompt ends on it.
 	warnRaw  string
 	warnMsg  string
@@ -342,10 +343,7 @@ func (r *acpRun) steerPrompt(text, prompt string) bool {
 	r.steerIDs[id] = text
 	r.steerMu.Unlock()
 	r.sent.add(text)
-	if r.p.send(map[string]any{"jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": map[string]any{
-		"sessionId": *r.session.Load(),
-		"prompt":    []any{map[string]any{"type": "text", "text": prompt}},
-	}}) != nil {
+	if r.sendPrompt(*r.session.Load(), id, prompt) != nil {
 		r.steerMu.Lock()
 		delete(r.steerIDs, id)
 		r.steerMu.Unlock()
@@ -356,6 +354,13 @@ func (r *acpRun) steerPrompt(text, prompt string) bool {
 	r.prompts++
 	r.steerMu.Unlock()
 	return true
+}
+
+func (r *acpRun) sendPrompt(sessionID, id, prompt string) error {
+	return r.p.send(map[string]any{"jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": map[string]any{
+		"sessionId": sessionID,
+		"prompt":    []any{map[string]any{"type": "text", "text": prompt}},
+	}})
 }
 
 // steerHTTP folds a queued prompt into the running turn through OpenCode's
@@ -539,16 +544,29 @@ func (r *acpRun) agyPromptAnswered() (done bool, err error) {
 		r.stopSteer = r.pollSteer()
 		return false, nil
 	}
+	finishErr := acpStop(r.name, r.final)
+	if finishErr == nil && r.warnMsg != "" {
+		finishErr = fmt.Errorf("%s: %s", r.name, r.warnMsg)
+		if agyNotFound(r.warnMsg) && !r.agyRetried && !r.t.NoTools {
+			if err := r.ctx.Err(); err != nil {
+				return true, err
+			}
+			// Keep the completed work and ask AGY to resume the same session.
+			if err := r.sendPrompt(*r.session.Load(), acpPromptID, "Continue"); err == nil {
+				r.agyRetried = true
+				r.firstDone, r.final, r.boundary = false, nil, false
+				r.warnRaw, r.warnMsg = "", ""
+				r.stopSteer = r.pollSteer()
+				return false, nil
+			}
+		}
+		r.warnRaw, r.warnMsg = "", ""
+	}
 	RefreshLimitsDuringTurn(r.ctx, r.m.Kind, r.m.Account)
 	if r.usage != (fantasy.Usage{}) {
 		if err := r.t.Emit(Event{Type: EventUsage, Usage: r.usage}); err != nil {
 			return true, err
 		}
-	}
-	finishErr := acpStop(r.name, r.final)
-	if finishErr == nil && r.warnMsg != "" {
-		finishErr = fmt.Errorf("%s: %s", r.name, r.warnMsg)
-		r.warnRaw, r.warnMsg = "", ""
 	}
 	if err := r.emitContextUsed(); err != nil {
 		return true, err
@@ -616,10 +634,7 @@ func (r *acpRun) handleResponse(id string, msg rpcMessage) (done bool, err error
 		if r.name == "opencode" && r.t.Effort != "" {
 			_ = r.p.send(map[string]any{"jsonrpc": "2.0", "id": "set-effort", "method": "session/set_config_option", "params": map[string]any{"sessionId": sid, "configId": "effort", "value": r.t.Effort}})
 		}
-		_ = r.p.send(map[string]any{"jsonrpc": "2.0", "id": acpPromptID, "method": "session/prompt", "params": map[string]any{
-			"sessionId": sid,
-			"prompt":    []any{map[string]any{"type": "text", "text": withImagePaths(r.t.Prompt, r.t.Attachments)}},
-		}})
+		_ = r.sendPrompt(sid, acpPromptID, withImagePaths(r.t.Prompt, r.t.Attachments))
 		r.steerMu.Lock()
 		r.prompts++
 		r.steerMu.Unlock()
@@ -670,7 +685,7 @@ func (r *acpRun) handleUpdate(msg rpcMessage) error {
 	_ = json.Unmarshal(msg.Params, &params)
 	if r.name == "agy" && params.Update.SessionUpdate == "agent_message_chunk" {
 		if text := acpText(params.Update.Content); text != "" {
-			if warning, ok := agyUsageWarning(text); ok {
+			if warning, ok := agyTurnWarning(text); ok {
 				if err := r.flushAGYWarning(); err != nil {
 					return err
 				}

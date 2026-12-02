@@ -229,6 +229,70 @@ cat >/dev/null
 	}
 }
 
+// A terminal AGY 404 can end an otherwise healthy turn. The test checks
+// that a second prompt reaches the same session and that another 404 stops it.
+func TestAGYContinuesOnceAfterNotFound(t *testing.T) {
+	script := `#!/bin/sh
+reply() {
+  id=$(printf '%s\n' "$1" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  printf '{"jsonrpc":"2.0","id":"%s","result":%s}\n' "$id" "$2"
+}
+not_found() {
+  echo '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"⚠ NOT_FOUND (code 404): Requested entity was not found.\n"}}}}'
+  reply "$1" '{"stopReason":"end_turn"}'
+}
+read -r request
+reply "$request" '{"protocolVersion":1}'
+read -r request
+reply "$request" '{"sessionId":"native-chat"}'
+read -r request
+reply "$request" '{}'
+read -r request
+not_found "$request"
+
+read -r request || exit 0
+case "$request" in
+  *'"method":"session/prompt"'*'"sessionId":"native-chat"'*) : ;;
+  *) exit 1 ;;
+esac
+touch "$AGY_TEST_CONTINUED"
+if [ "$AGY_TEST_REPEAT" = yes ]; then
+  not_found "$request"
+  read -r request || exit 0
+fi
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Recovered."}}}}'
+reply "$request" '{"stopReason":"end_turn"}'
+cat >/dev/null
+`
+	for _, repeat := range []string{"no", "yes"} {
+		t.Run("repeat="+repeat, func(t *testing.T) {
+			dir := t.TempDir()
+			continued := filepath.Join(dir, "continued")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "agy"), []byte(script), 0o755))
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("AGY_TEST_CONTINUED", continued)
+			t.Setenv("AGY_TEST_REPEAT", repeat)
+
+			events, err := collect(t, "agy", "")
+			require.FileExists(t, continued)
+			if repeat == "yes" {
+				require.ErrorContains(t, err, "404")
+				return
+			}
+			require.NoError(t, err)
+			var text strings.Builder
+			for _, event := range events {
+				if event.Type == EventText {
+					text.WriteString(event.Text)
+				}
+			}
+			require.Contains(t, text.String(), "Recovered.")
+			require.NotContains(t, text.String(), "404")
+		})
+	}
+}
+
 // A message sent while AGY runs a tool goes in at once as another
 // session/prompt. AGY answers the prompt it was on straight away and goes on
 // with the same turn; the message shows once the tool ends and the model's

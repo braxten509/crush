@@ -211,10 +211,14 @@ func MatchesCapacityText(text string) bool {
 	return capacityErrorPattern.MatchString(text)
 }
 
-// agyUsageWarning extracts the reason from an AGY ACP warning chunk
-// ("\n⚠ Individual quota reached... Resets in 1h20m26s.\n") when it reports
-// running out of usage or quota. Other warnings stay normal chat text.
-func agyUsageWarning(text string) (string, bool) {
+// agyNotFound matches the provider's model execution 404 as shown by AGY.
+func agyNotFound(text string) bool {
+	return strings.EqualFold(strings.TrimSuffix(text, "."), "NOT_FOUND (code 404): Requested entity was not found")
+}
+
+// agyTurnWarning extracts quota and model execution failures that AGY may
+// send as warning text before reporting a successful end to the prompt.
+func agyTurnWarning(text string) (string, bool) {
 	trimmed := strings.TrimSpace(text)
 	rest, ok := strings.CutPrefix(trimmed, "⚠")
 	if !ok {
@@ -231,7 +235,7 @@ func agyUsageWarning(text string) (string, bool) {
 	if body == "" || strings.Count(body, "\n") > 2 {
 		return "", false
 	}
-	if !MatchesUsageLimitText(body) && !agyResetWarningPattern.MatchString(body) {
+	if !MatchesUsageLimitText(body) && !agyResetWarningPattern.MatchString(body) && !agyNotFound(body) {
 		return "", false
 	}
 	return body, true

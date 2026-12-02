@@ -237,6 +237,9 @@ function sameFolder(a, b) {
 export async function switchFolder(dir, { keepShown = false, chatId = "" } = {}) {
   conn.pickedChat = chatId;
   conn.switching += 1;
+  if (dir && !sameFolder(dir, conn.project.cwd) && !sameFolder(dir, conn.project.path)) {
+    conn.switchingTo = dir;
+  }
   try {
     // A join or switch still under way ends first, so a chat of the folder
     // being shown, picked again meanwhile, switches once.

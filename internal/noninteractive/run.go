@@ -1,10 +1,12 @@
 package noninteractive
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 
+	"github.com/charmbracelet/crush/internal/accounts"
 	"github.com/charmbracelet/crush/internal/config"
 )
 
@@ -46,6 +48,7 @@ type Options struct {
 	Model string
 	// HelperModel is the helper model for this run only (--small-model).
 	HelperModel       string
+	Account           string
 	ReasoningEffort   string
 	Fast              bool
 	ContinueSessionID string
@@ -98,10 +101,10 @@ func Run(ctx context.Context, b Backend, opts Options, term Terminal) error {
 		slog.Info("Created session for non-interactive run", "session_id", sessionID)
 	}
 
-	// --model, the reasoning effort and fast mode change the run's own
-	// chat, which keeps them; no other chat sees them.
-	if chosen != nil || opts.ReasoningEffort != "" || opts.Fast {
-		if err := tuneChatModel(ctx, b, sessionID, chosen, opts.ReasoningEffort, opts.Fast); err != nil {
+	// --model, --account, the reasoning effort and fast mode change the run's
+	// own chat, which keeps them; no other chat sees them.
+	if chosen != nil || opts.Account != "" || opts.ReasoningEffort != "" || opts.Fast {
+		if err := tuneChatModel(ctx, b, sessionID, chosen, opts.Account, opts.ReasoningEffort, opts.Fast); err != nil {
 			out.StopSpinner()
 			return err
 		}
@@ -138,10 +141,10 @@ func resolveModels(ctx context.Context, b Backend, chatModel, helperModel string
 	return chosen, helper, nil
 }
 
-// tuneChatModel applies --model, the reasoning effort and fast mode to the
-// session's own model, validated against the model that will run, and
+// tuneChatModel applies --model, --account, the reasoning effort and fast mode
+// to the session's own model, validated against the model that will run, and
 // saves it on the session. An empty effort keeps the model's own.
-func tuneChatModel(ctx context.Context, b Backend, sessionID string, chosen *config.SelectedModel, reasoningEffort string, fast bool) error {
+func tuneChatModel(ctx context.Context, b Backend, sessionID string, chosen *config.SelectedModel, account, reasoningEffort string, fast bool) error {
 	cfg, err := b.Config(ctx)
 	if err != nil {
 		return err
@@ -160,6 +163,17 @@ func tuneChatModel(ctx context.Context, b Backend, sessionID string, chosen *con
 		}
 		selected = current
 	}
+	if account != "" {
+		provider, ok := cfg.Providers.Get(selected.Provider)
+		if !ok {
+			return fmt.Errorf("provider %s not found", selected.Provider)
+		}
+		id, err := accounts.Resolve(cfg, provider.Type, cmp.Or(provider.Name, selected.Provider), account)
+		if err != nil {
+			return err
+		}
+		selected.Account = id
+	}
 	if reasoningEffort != "" {
 		if err := cfg.ValidateReasoningEffort(selected.Provider, selected.Model, reasoningEffort); err != nil {
 			return err
@@ -175,6 +189,7 @@ func tuneChatModel(ctx context.Context, b Backend, sessionID string, chosen *con
 	slog.Info("Saving the chat's model for non-interactive run",
 		"provider", selected.Provider,
 		"model", selected.Model,
+		"account", selected.Account,
 		"reasoning_effort", selected.ReasoningEffort,
 		"service_tier", selected.ServiceTier)
 	if err := b.SetChatModel(ctx, sessionID, selected); err != nil {

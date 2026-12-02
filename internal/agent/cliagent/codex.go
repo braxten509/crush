@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -206,9 +208,11 @@ type codexRun struct {
 
 	// stallRetries counts the turns interrupted because the model's reply
 	// stopped arriving; retrying is set while such a turn winds down.
-	stallRetries int
-	retrying     bool
-	stall        *time.Timer
+	stallRetries   int
+	retrying       bool
+	sawModelOutput bool
+	stall          *time.Timer
+	retryErrs      chan string
 	// openItems holds the items Codex started and has not completed, such
 	// as a running tool call, by type; while any is open, silence is expected.
 	openItems map[string]string
@@ -265,6 +269,11 @@ func runCodex(ctx context.Context, m *Model, t Turn) error {
 	r.stopSteer = pollSteerInputRetry(r.t, func() bool { return r.active.Load() != nil }, r.steer)
 	defer r.stopSteer()
 
+	if p.stderr != nil {
+		p.stderr.setOnLine(r.onStderrLine)
+		defer p.stderr.setOnLine(nil)
+	}
+
 	if err := r.begin(live != nil); err != nil {
 		return err
 	}
@@ -298,6 +307,7 @@ func newCodexRun(ctx context.Context, m *Model, t Turn) *codexRun {
 		ctx: ctx, m: m, t: t,
 		credits:      codexTurnCredits{selectedModel: m.ID, tier: m.ServiceTier},
 		terminals:    &codexTerminals{},
+		retryErrs:    make(chan string, 1),
 		openCmds:     map[string]time.Time{},
 		backgrounded: map[string]bool{},
 		openItems:    map[string]string{},
@@ -332,7 +342,7 @@ func (r *codexRun) open(keep bool, key codexKey) (*codexLive, <-chan []byte, err
 	// Crush hands every CLI the shared memory; Codex's own stays off.
 	var err error
 	args := []string{"app-server", "--disable", "memories", "-c", "project_doc_max_bytes=0", "-c", codexGuardHook()}
-	env := append(slices.Clone(r.t.Env), config.AccountEnv(r.m.Kind, r.m.Account)...)
+	env := withCodexRetryLog(append(slices.Clone(r.t.Env), config.AccountEnv(r.m.Kind, r.m.Account)...))
 	if r.m.NoMCP {
 		args = append(args, codexNoMCPArgs(r.m.Dir, env)...)
 	}
@@ -406,6 +416,18 @@ var codexWritingQuiet = 15 * time.Second
 // five-minute no-data allowance once before treating silence as a stall.
 const codexWritingGrace = 5 * time.Minute
 
+// codexMaxRetryWait is the longest silent retry sleep Codex may take before
+// Crush stops waiting and surfaces the error instead of hanging.
+var codexMaxRetryWait = 30 * time.Second
+
+// codexFirstStall bounds silence before the model's very first output on a
+// turn, when Codex sends neither events nor retry warnings.
+var codexFirstStall = 90 * time.Second
+
+// codexMaxSilentRetries is how many times Crush retries a turn that produced
+// zero model output before failing with a clear error.
+const codexMaxSilentRetries = 2
+
 // readLoop handles the process's messages until the turn ends. done reports
 // that runCodex should return err; otherwise the process's output ended.
 func (r *codexRun) readLoop(lines <-chan []byte) (done bool, err error) {
@@ -424,6 +446,9 @@ func (r *codexRun) readLoop(lines <-chan []byte) (done bool, err error) {
 				return false, nil
 			}
 			raw = line
+		case msg := <-r.retryErrs:
+			r.cancel()
+			return true, errors.New(msg)
 		case <-quiet.C:
 			if r.ctx.Err() == nil {
 				if err := r.emitWriting(); err != nil {
@@ -432,7 +457,10 @@ func (r *codexRun) readLoop(lines <-chan []byte) (done bool, err error) {
 			}
 			continue
 		case <-stall.C:
-			r.retryStalled()
+			if err := r.retryStalled(); err != nil {
+				r.cancel()
+				return true, err
+			}
 			continue
 		}
 		var msg rpcMessage
@@ -493,15 +521,17 @@ func (r *codexRun) readLoop(lines <-chan []byte) (done bool, err error) {
 				return true, err
 			}
 		}
-		if (msg.Method == "item/completed" || msg.Method == "turn/plan/updated") && r.t.StallRetry > 0 && !r.itemsOpen() && !codexUserItem(msg) {
-			stall.Reset(r.stallWait())
+		if (msg.Method == "item/completed" || msg.Method == "turn/plan/updated") && r.t.StallRetry > 0 && !r.itemsOpen() {
+			if codexUserItem(msg) {
+				stall.Reset(r.firstStallWait())
+			} else {
+				stall.Reset(r.stallWait())
+			}
 		}
 	}
 }
 
-// codexUserItem reports whether msg completes the user's own message. That
-// is not a step of the model's, so the wait for its first output, which can
-// pass 20 seconds on a long prompt, is no stall.
+// codexUserItem reports whether msg completes the user's own message.
 func codexUserItem(msg rpcMessage) bool {
 	var params codexParams
 	_ = json.Unmarshal(msg.Params, &params)
@@ -516,6 +546,8 @@ var codexSideNotice = map[string]bool{
 	"thread/status/changed":           true,
 	"remoteControl/status/changed":    true,
 	"mcpServer/startupStatus/updated": true,
+	"turn/moderationMetadata":         true,
+	"error":                           true,
 }
 
 // codexStallNote starts the turn that replaces one whose reply stopped
@@ -527,6 +559,12 @@ const codexStallNote = "Your last reply stopped arriving partway (the connection
 // command the model really is still writing gets through in the end.
 func (r *codexRun) stallWait() time.Duration {
 	return r.t.StallRetry << min(r.stallRetries, 6)
+}
+
+// firstStallWait allows longer initial thinking on a large prompt than the
+// between-step stall retry while still bounding a silent hang.
+func (r *codexRun) firstStallWait() time.Duration {
+	return max(codexFirstStall, r.stallWait())
 }
 
 // itemsOpen reports whether a started item, other than a command running
@@ -544,25 +582,96 @@ func (r *codexRun) itemsOpen() bool {
 // model's next output stopped arriving (seen with a tool call stuck for
 // minutes, 2026-11-02). Asking again on a new turn works at once, as the
 // user's own cancel and resend did. A command running or a question to the
-// user is a reason for silence, so neither is touched.
-func (r *codexRun) retryStalled() {
+// user is a reason for silence, so neither is touched. If repeated retries
+// still get zero model output, it returns an error instead of waiting forever.
+func (r *codexRun) retryStalled() error {
 	if r.ctx.Err() != nil || r.retrying || r.itemsOpen() || r.running.Load() > 0 || r.approvals.Load() > 0 || r.ctrlB.Load() || r.movedToBg.Load() {
-		return
+		return nil
 	}
 	if r.writing && !r.writingDeferred {
 		r.writingDeferred = true
 		if r.stall != nil {
 			r.stall.Reset(max(codexWritingGrace, r.stallWait()))
 		}
-		return
+		return nil
 	}
 	ids := r.active.Load()
 	if ids == nil {
-		return
+		return nil
+	}
+	if !r.sawModelOutput && r.stallRetries >= codexMaxSilentRetries {
+		return errors.New("Codex: no response from the model (connection stalled)")
 	}
 	slog.Info("Codex reply stalled; asking again", "thread", ids[0], "turn", ids[1], "after", r.stallWait())
 	r.retrying = true
 	_ = r.p.send(map[string]any{"id": "stall", "method": "turn/interrupt", "params": map[string]any{"threadId": ids[0], "turnId": ids[1]}})
+	return nil
+}
+
+var (
+	ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+	codexRetryInRe    = regexp.MustCompile(`retrying sampling request \([^)]*\bin\s+([0-9]+(?:\.[0-9]+)?)s\)`)
+	codexRetryTurnRe  = regexp.MustCompile(`\bturn_id=([^\s]+)`)
+)
+
+// withCodexRetryLog enables Codex's retry-warning logger on stderr when the
+// environment does not already configure RUST_LOG, so Crush spots long
+// capacity or 429 retry sleeps right away instead of sitting silent.
+func withCodexRetryLog(env []string) []string {
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "RUST_LOG=") {
+			return env
+		}
+	}
+	if _, ok := os.LookupEnv("RUST_LOG"); ok {
+		return env
+	}
+	return append(env, "RUST_LOG=codex_core::responses_retry=warn")
+}
+
+// codexRetryWarning parses a Codex responses_retry warning line from stderr.
+func codexRetryWarning(line string) (turnID, detail string, wait time.Duration, ok bool) {
+	clean := ansiEscapePattern.ReplaceAllString(line, "")
+	if !strings.Contains(clean, "retrying sampling request") {
+		return "", "", 0, false
+	}
+	if m := codexRetryInRe.FindStringSubmatch(clean); len(m) == 2 {
+		if secs, err := strconv.ParseFloat(m[1], 64); err == nil && secs > 0 {
+			wait = time.Duration(secs * float64(time.Second))
+		}
+	}
+	if m := codexRetryTurnRe.FindStringSubmatch(clean); len(m) == 2 {
+		turnID = m[1]
+	}
+	if _, after, found := strings.Cut(clean, "sampling_error="); found {
+		detail = strings.TrimSpace(after)
+	}
+	return turnID, detail, wait, true
+}
+
+func (r *codexRun) onStderrLine(line string) {
+	turnID, detail, wait, ok := codexRetryWarning(line)
+	if !ok {
+		return
+	}
+	if turnID != "" {
+		if active := r.active.Load(); active != nil && active[1] != "" && active[1] != turnID {
+			return
+		}
+	}
+	if !codexFailFastError(detail, "") && wait < codexMaxRetryWait {
+		return
+	}
+	msg := ""
+	if detail != "" {
+		msg = "Codex: " + detail
+	} else {
+		msg = fmt.Sprintf("Codex: request disconnected and paused for %s before retrying", wait.Round(time.Second))
+	}
+	select {
+	case r.retryErrs <- msg:
+	default:
+	}
 }
 
 // followCue acts on what the item that just ended says comes next. Any

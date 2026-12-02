@@ -210,13 +210,13 @@ export async function openInFolder(dir, id) {
 
     const listed = openChats.list.some((chat) => chat.id === id);
     const shown = () => sessions.currentId === id;
+    const switching = switchFolder(dir, { keepShown: true, chatId: id });
     if (!shown() && !isKept(id)) showLanding();
     let version = chatSelectionVersion();
     const stillPicked = () => folderPick === pick && conn.pickedChat === id && version === chatSelectionVersion()
       && (!listed || openChats.list.some((chat) => chat.id === id));
 
     const preload = !shown() && !isKept(id) ? preloadChat(id) : null;
-    const switching = switchFolder(dir, { keepShown: true, chatId: id });
     holdSendsForFolder(id, switching);
     const showReady = async () => {
       if (preload) await preload;

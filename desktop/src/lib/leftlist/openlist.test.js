@@ -72,6 +72,26 @@ describe("listedRows", () => {
     const rows = listedRows([{ id: "x", dir: "/p/other", title: "New Session" }], { here, catalog: { x: { ID: "x", Title: "Named", UpdatedAt: 50 } } });
     expect([rows[0].title, rows[0].at]).toEqual(["Named", 50]);
   });
+
+  it("keeps the left folder's open branch expanded during a cross-folder switch", () => {
+    const open = [
+      { id: "other", dir: "/p/other" },
+      { id: "a", dir: "/p/here" },
+      { id: "branch", dir: "/p/here" },
+    ];
+    const duringPreview = listedRows(open, { byId, parentOf, here, selectedId: "other" });
+    expect(duringPreview.map((r) => [r.id, r.depth])).toEqual([
+      ["other", 0],
+      ["a", 0],
+      ["branch", 1],
+    ]);
+    const duringLoad = listedRows(open, { byId, parentOf, here, switchingTo: "/p/other", selectedId: "" });
+    expect(duringLoad.map((r) => [r.id, r.depth])).toEqual([
+      ["other", 0],
+      ["a", 0],
+      ["branch", 1],
+    ]);
+  });
 });
 
 describe("folderGroups", () => {

@@ -24,6 +24,7 @@ export function listedRows(open, options = {}) {
     byId = {},
     parentOf = () => null,
     here = () => false,
+    switchingTo = "",
     selectedId = "",
     busy = () => false,
     stateOf,
@@ -36,6 +37,11 @@ export function listedRows(open, options = {}) {
   const chats = (Array.isArray(open) ? open : []).filter((c) => c?.id);
   const listed = new Set(chats.map((c) => c.id));
   const dirOf = new Map(chats.map((c) => [c.id, c.dir]));
+  const cleanDir = (dir) => {
+    const d = String(dir ?? "").trim();
+    return d === "/" ? d : d.replace(/\/+$/u, "");
+  };
+  const sameDir = (a, b) => cleanDir(a) !== "" && cleanDir(a) === cleanDir(b);
   // Live records can outlast a folder switch. The folder determines the
   // source of a branch link independently of where its status is read.
   const others = new Set();
@@ -77,10 +83,24 @@ export function listedRows(open, options = {}) {
   // Every chat, unlisted ones closed: a closed chat gives its place to its
   // open branches. Another folder has no selected chat to unfold a family,
   // so its branches always show (a pick there switches folders first).
+  // While switching folders, treat the target or selected chat's folder as
+  // active right away so the folder being left does not briefly fold its
+  // open branches for one frame before the engine switch lands.
+  const activeDir = (selectedId ? dirOf.get(selectedId) ?? "" : "") || switchingTo;
+  const expanded = new Set();
+  for (const c of chats) {
+    if (activeDir ? sameDir(c.dir, activeDir) : here(c.dir)) continue;
+    expanded.add(c.id);
+    const seen = new Set([c.id]);
+    for (let up = branchParent(c.id); up && !seen.has(up); up = branchParent(up)) {
+      seen.add(up);
+      expanded.add(up);
+    }
+  }
   const built = buildRows(records, {
     parentOf: branchParent,
     isClosed: (id) => !listed.has(id),
-    expanded: [...outside],
+    expanded: [...expanded],
     selectedId,
     busy: (id) => (others.has(id) ? Boolean(states[id]?.is_busy) : busy(id)),
     stateOf,

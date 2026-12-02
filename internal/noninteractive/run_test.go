@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -245,4 +247,37 @@ func TestOutput_SpinnerOnlyOnTerminal(t *testing.T) {
 	require.False(t, built)
 	o.Finish()
 	require.Equal(t, "\n", out.String())
+}
+
+func TestRun_AccountFlagResolvesAndRejectsUnknown(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+	t.Setenv("CODEX_HOME", "")
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".codex"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".codex", "auth.json"), []byte("{}"), 0o600))
+	require.NoError(t, os.MkdirAll(config.AccountDir("codex-2"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(config.AccountDir("codex-2"), "auth.json"), []byte("{}"), 0o600))
+
+	b := newFakeBackend()
+	b.cfg.Options = &config.Options{
+		Accounts:        []config.Account{{ID: "codex-2", Kind: config.TypeCodexCLI, Name: "Alt"}},
+		OwnAccountNames: map[string]string{string(config.TypeCodexCLI): "Main"},
+	}
+	b.cfg.Providers.Set("codex-cli", config.ProviderConfig{
+		ID: "codex-cli", Name: "Codex", Type: config.TypeCodexCLI,
+		Models: []catwalk.Model{{ID: "gpt-6.2-astra", Name: "GPT-6.2-Astra"}},
+	})
+
+	var out bytes.Buffer
+	err := Run(t.Context(), b, Options{Prompt: "hi", Model: "codex-cli/gpt-6.2-astra", Account: "Alt"}, quietTerminal(&out))
+	require.NoError(t, err)
+	require.Equal(t, "codex-2", b.chats["sess"].Account)
+
+	err = Run(t.Context(), b, Options{Prompt: "hi", Model: "codex-cli/gpt-6.2-astra", Account: "default"}, quietTerminal(&out))
+	require.NoError(t, err)
+	require.Equal(t, "", b.chats["sess"].Account)
+
+	err = Run(t.Context(), b, Options{Prompt: "hi", Model: "codex-cli/gpt-6.2-astra", Account: "missing"}, quietTerminal(&out))
+	require.ErrorContains(t, err, `no Codex account called "missing"`)
 }

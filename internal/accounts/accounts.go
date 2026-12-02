@@ -8,6 +8,7 @@ package accounts
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -411,6 +412,67 @@ func Label(cfg *config.Config, kind catwalk.Type, id string) string {
 		}
 	}
 	return Name(cfg, kind, id)
+}
+
+// SignedInFor lists one tool's signed-in accounts in Settings order, with
+// labels disambiguated only against other accounts of the same tool.
+func SignedInFor(cfg *config.Config, kind catwalk.Type) []Shown {
+	if !config.HasAccounts(kind) {
+		return nil
+	}
+	var out []Shown
+	for _, s := range Every(cfg) {
+		if s.Kind == kind && SignedIn(s.Kind, s.ID) {
+			out = append(out, s)
+		}
+	}
+	for i, me := range out {
+		clash := false
+		for j, other := range out {
+			if j != i && strings.EqualFold(other.Name, me.Name) {
+				clash = true
+				break
+			}
+		}
+		if clash {
+			out[i].Label = fmt.Sprintf("%s (%s)", me.Name, cfg.AccountNumberName(me.Kind, me.ID))
+		} else {
+			out[i].Label = me.Name
+		}
+	}
+	return out
+}
+
+// Resolve finds the account ID want names for kind: an account ID, email or
+// shown name (any case), or "default" (also "1" or "own") for the tool's own
+// login. An account that is not signed in, or a provider without accounts, is
+// refused with the choices.
+func Resolve(cfg *config.Config, kind catwalk.Type, providerLabel, want string) (string, error) {
+	want = strings.TrimSpace(want)
+	if !config.HasAccounts(kind) {
+		return "", fmt.Errorf("%s has no accounts to choose from", providerLabel)
+	}
+	var choices []string
+	for _, s := range Every(cfg) {
+		if s.Kind != kind {
+			continue
+		}
+		id := cmp.Or(s.ID, "default")
+		choices = append(choices, fmt.Sprintf("%s (%s)", id, s.Name))
+		match := strings.EqualFold(want, id) ||
+			strings.EqualFold(want, s.Name) ||
+			strings.EqualFold(want, s.Label) ||
+			strings.EqualFold(want, cfg.AccountNumberName(s.Kind, s.ID)) ||
+			(s.ID == "" && (want == "1" || strings.EqualFold(want, "own")))
+		if !match {
+			continue
+		}
+		if !SignedIn(s.Kind, s.ID) {
+			return "", fmt.Errorf("the account %s is not signed in; sign it in from Crush's settings first", id)
+		}
+		return s.ID, nil
+	}
+	return "", fmt.Errorf("no %s account called %q; choose one of: %s", providerLabel, want, strings.Join(choices, ", "))
 }
 
 // SignedIn reports whether an account holds a login.

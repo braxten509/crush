@@ -130,12 +130,19 @@ func BlockReason(tool string, input []byte, ownChatFolder string) string {
 // BlockReasonInDir is like [BlockReason], resolving relative law-file paths
 // against dir.
 func BlockReasonInDir(tool string, input []byte, ownChatFolder, dir string) string {
+	return BlockReasonWithFolders(tool, input, SplitChatFolders(ownChatFolder), dir)
+}
+
+// BlockReasonWithFolders is like [BlockReasonInDir], allowing access to any
+// chat folder in allowedChatFolders (the chat's own folder plus parent branch
+// folders).
+func BlockReasonWithFolders(tool string, input []byte, allowedChatFolders []string, dir string) string {
 	switch {
 	case Blocks(tool, input):
 		return Reason
 	case BlocksWalletRead(tool, input):
 		return WalletReason
-	case BlocksChatFolder(tool, input, ownChatFolder):
+	case BlocksChatFolders(tool, input, allowedChatFolders):
 		return ChatFolderReason
 	case BlocksLawsInDir(tool, input, dir):
 		return LawsReason
@@ -170,9 +177,9 @@ func RunHookIO(stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return 0
 	}
-	own := os.Getenv(ChatFolderEnv)
+	allowed := AllowedChatFolders(os.Getenv(ChatFolderEnv), os.Getenv(ParentChatFoldersEnv))
 	if json.Unmarshal(data, &event) == nil && event.ToolCall != nil {
-		reason := BlockReasonInDir(event.ToolCall.Name, event.ToolCall.Args, own, event.CWD)
+		reason := BlockReasonWithFolders(event.ToolCall.Name, event.ToolCall.Args, allowed, event.CWD)
 		reply := map[string]string{"decision": "allow"}
 		if reason != "" {
 			reply["decision"] = "deny"
@@ -185,7 +192,7 @@ func RunHookIO(stdin io.Reader, stdout, stderr io.Writer) int {
 		// Unknown shapes are checked whole rather than let through.
 		event.ToolInput = data
 	}
-	if reason := BlockReasonInDir(event.ToolName, event.ToolInput, own, event.CWD); reason != "" {
+	if reason := BlockReasonWithFolders(event.ToolName, event.ToolInput, allowed, event.CWD); reason != "" {
 		fmt.Fprintln(stderr, reason)
 		return 2
 	}

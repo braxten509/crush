@@ -38,18 +38,36 @@ func (c *coordinator) fallbackRoute(start, cur config.SelectedModel, parent *str
 	cfg := c.cfg.Config()
 	var r fallbackRoute
 	kind := c.providerKind(cur.Provider)
-	var same bool
+	var same, sameModel bool
 	if cfg.Options != nil && cfg.Options.Fallback != nil {
 		settings := cfg.Options.Fallback
 		provider, model := fallback.Chosen(start)
 		if settings.On {
 			r.FallbackOrder = fallback.Keep(fallback.For(*settings, provider, model), c.providerKind, cur, provider, model)
 		}
+		sameModel = cfg.Options.FallbackSameModel
+		if sameModel && len(r.Blocks) > 0 {
+			kept := make([]config.FallbackBlock, 0, len(r.Blocks))
+			for _, b := range r.Blocks {
+				switch b.Type {
+				case config.FallbackUse:
+					if b.Provider == cur.Provider && b.Model == cur.Model {
+						b.Effort = ""
+						kept = append(kept, b)
+					}
+				case config.FallbackWait, config.FallbackRefill:
+					if fallback.BlockAccount(b, c.providerKind).Kind == kind {
+						kept = append(kept, b)
+					}
+				}
+			}
+			r.Blocks = kept
+		}
 		same = settings.AccountsFirst && config.HasAccounts(kind) && len(cfg.Accounts(kind)) > 0
 	}
 	r.saved = len(r.Blocks)
 	r.at = fallback.Position(r.FallbackOrder, c.providerKind, cur)
-	if !same && parent == nil {
+	if !same && parent == nil && !(sameModel && r.saved > 0 && r.at < 0) {
 		return r
 	}
 	r.Blocks = slices.Clone(r.Blocks)

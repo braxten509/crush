@@ -643,7 +643,7 @@ func (t *turn) buildSystemPrompt() ([]fantasy.AgentTool, string, error) {
 		systemPrompt += "\n\n" + note
 	}
 	t.promptPrefix = a.promptPrefixFor(t.chatModel)
-	if note := chatFolderNote(ownChatFolder(t.genCtx)); note != "" && !t.isCLI {
+	if note := chatFolderNote(ownChatFolder(t.genCtx), parentChatFolders(t.genCtx)...); note != "" && !t.isCLI {
 		// CLI agents get it with Crush's shared instructions instead.
 		systemPrompt += "\n\n" + note
 	}

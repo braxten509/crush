@@ -273,19 +273,50 @@ func (p *proc) watchCancel(ctx context.Context, interrupt func()) func() {
 	}
 }
 
-// tailBuffer keeps the last max bytes written to it.
+// tailBuffer keeps the last max bytes written to it and optionally delivers
+// each complete line to onLine as it arrives.
 type tailBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-	max int
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	max     int
+	partial string
+	onLine  func(string)
+}
+
+func (t *tailBuffer) setOnLine(fn func(string)) {
+	t.mu.Lock()
+	t.onLine = fn
+	t.partial = ""
+	t.mu.Unlock()
 }
 
 func (t *tailBuffer) Write(b []byte) (int, error) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	t.buf.Write(b)
 	if over := t.buf.Len() - t.max; over > 0 {
 		t.buf.Next(over)
+	}
+	var fn func(string)
+	var lines []string
+	if t.onLine != nil {
+		fn = t.onLine
+		chunk := t.partial + string(b)
+		for {
+			i := strings.IndexByte(chunk, '\n')
+			if i < 0 {
+				break
+			}
+			lines = append(lines, strings.TrimRight(chunk[:i], "\r"))
+			chunk = chunk[i+1:]
+		}
+		if len(chunk) > t.max {
+			chunk = chunk[len(chunk)-t.max:]
+		}
+		t.partial = chunk
+	}
+	t.mu.Unlock()
+	for _, line := range lines {
+		fn(line)
 	}
 	return len(b), nil
 }

@@ -38,7 +38,7 @@ func (g guardedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 	if secretguard.BlocksWalletRead(call.Name, []byte(call.Input)) {
 		return fantasy.NewTextErrorResponse(secretguard.WalletReason), nil
 	}
-	if secretguard.BlocksChatFolder(call.Name, []byte(call.Input), ownChatFolder(ctx)) {
+	if secretguard.BlocksChatFolders(call.Name, []byte(call.Input), allowedChatFolders(ctx)) {
 		return fantasy.NewTextErrorResponse(secretguard.ChatFolderReason), nil
 	}
 	if secretguard.BlocksLawsInDir(call.Name, []byte(call.Input), ownWorkDir(ctx)) {
@@ -54,6 +54,16 @@ func (g guardedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 // "" when the turn has none.
 func ownChatFolder(ctx context.Context) string {
 	return envValue(tools.GetContextValue(ctx, tools.ShellEnvContextKey, []string(nil)), secretguard.ChatFolderEnv)
+}
+
+// parentChatFolders lists parent branch folders from the turn's shell environment.
+func parentChatFolders(ctx context.Context) []string {
+	return secretguard.SplitChatFolders(envValue(tools.GetContextValue(ctx, tools.ShellEnvContextKey, []string(nil)), secretguard.ParentChatFoldersEnv))
+}
+
+func allowedChatFolders(ctx context.Context) []string {
+	env := tools.GetContextValue(ctx, tools.ShellEnvContextKey, []string(nil))
+	return secretguard.AllowedChatFolders(envValue(env, secretguard.ChatFolderEnv), envValue(env, secretguard.ParentChatFoldersEnv))
 }
 
 // ownWorkDir is the directory the guarded command or tool runs in, when known.

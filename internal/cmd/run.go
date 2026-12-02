@@ -77,6 +77,7 @@ crush run --continue "Follow up on your last response"
 			verbose, _         = cmd.Flags().GetBool("verbose")
 			largeModel, _      = cmd.Flags().GetString("model")
 			smallModel, _      = cmd.Flags().GetString("small-model")
+			account, _         = cmd.Flags().GetString("account")
 			reasoningEffort, _ = cmd.Flags().GetString("reasoning-effort")
 			fast, _            = cmd.Flags().GetBool("fast")
 			sessionID, _       = cmd.Flags().GetString("session")
@@ -112,6 +113,7 @@ crush run --continue "Follow up on your last response"
 			Prompt:            prompt,
 			Model:             largeModel,
 			HelperModel:       smallModel,
+			Account:           account,
 			ReasoningEffort:   reasoningEffort,
 			Fast:              fast,
 			ContinueSessionID: sessionID,
@@ -131,6 +133,7 @@ func init() {
 	runCmd.Flags().BoolP("verbose", "v", false, "Show logs")
 	runCmd.Flags().StringP("model", "m", "", "Model to use. Accepts 'model' or 'provider/model' to disambiguate models with the same name across providers")
 	runCmd.Flags().String("small-model", "", "Helper model (titles) for this run only. If not provided, uses the helper model from Settings")
+	runCmd.Flags().String("account", "", "Sign-in to run an agent CLI on: an account ID (like codex-2), its email or shown name, or \"default\" for the tool's own login")
 	runCmd.Flags().String("reasoning-effort", "", "Reasoning effort for the model (e.g. low, medium, high). Levels depend on the model; unsupported values are rejected with the accepted values listed")
 	runCmd.Flags().Bool("fast", false, "Run the model in fast mode (Claude Code, Codex and Abacus OpenAI priority models)")
 	runCmd.Flags().StringP("session", "s", "", "Continue a previous session by ID")

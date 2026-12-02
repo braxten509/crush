@@ -134,6 +134,10 @@ func (a *sessionAgent) cliStream(m *cliagent.Model, call SessionAgentCall, hando
 			}
 			if m.Kind != config.TypeClaudeCode && tc.memory != "" && (resume == "" || !link.SharedInstructions) {
 				text = tc.memory + "\n\n" + text
+			} else if fork != nil && m.Kind != config.TypeClaudeCode && tc.folderNote != "" {
+				// A forked session keeps the parent's shared instructions, so
+				// tell it its new scratch folder and parent-folder access.
+				text = tc.folderNote + "\n\n" + text
 			}
 			return text
 		}
@@ -229,6 +233,7 @@ type cliTurnContext struct {
 	taskInstructions     string
 	taskInstructionsHash string
 	memory               string
+	folderNote           string
 }
 
 // cliTurnContext builds the environment and Crush instructions a CLI process
@@ -248,7 +253,8 @@ func (a *sessionAgent) cliTurnContext(m *cliagent.Model, sessionID string) cliTu
 	}
 	// Native memory is disabled; every CLI receives Crush's shared store.
 	shared := sharedCLIInstructions
-	if note := chatFolderNote(envValue(c.env, secretguard.ChatFolderEnv)); note != "" {
+	if note := chatFolderNote(envValue(c.env, secretguard.ChatFolderEnv), secretguard.SplitChatFolders(envValue(c.env, secretguard.ParentChatFoldersEnv))...); note != "" {
+		c.folderNote = note
 		shared += "\n\n" + note
 	}
 	if a.isSubAgent {

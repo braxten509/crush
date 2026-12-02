@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,7 +10,9 @@ import (
 	"sort"
 	"strings"
 
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/lipgloss/v2/tree"
+	"github.com/charmbracelet/crush/internal/accounts"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
@@ -168,27 +171,50 @@ crush models --json`,
 	},
 }
 
+// accountInfo is one signed-in account in `crush models --json`.
+type accountInfo struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
 // modelInfo is one usable model in `crush models --json`.
 type modelInfo struct {
-	Provider               string   `json:"provider"`
-	ProviderName           string   `json:"provider_name"`
-	Model                  string   `json:"model"`
-	Name                   string   `json:"name"`
-	ReasoningLevels        []string `json:"reasoning_levels"`
-	DefaultReasoningEffort string   `json:"default_reasoning_effort,omitempty"`
-	Fast                   bool     `json:"fast"`
+	Provider               string        `json:"provider"`
+	ProviderName           string        `json:"provider_name"`
+	Model                  string        `json:"model"`
+	Name                   string        `json:"name"`
+	ReasoningLevels        []string      `json:"reasoning_levels"`
+	DefaultReasoningEffort string        `json:"default_reasoning_effort,omitempty"`
+	Fast                   bool          `json:"fast"`
+	Accounts               []accountInfo `json:"accounts,omitempty"`
 }
 
 // printModelsJSON lists the models of configured providers, which are the
 // ones `crush run --model` and `crush spawn` can use, with the reasoning
-// levels and fast mode each accepts.
+// levels, fast mode, and signed-in accounts each accepts.
 func printModelsJSON(w io.Writer, cfg *config.Config, term string) error {
+	acctsByKind := make(map[catwalk.Type][]accountInfo)
+	accountsFor := func(kind catwalk.Type) []accountInfo {
+		if !config.HasAccounts(kind) {
+			return nil
+		}
+		if cached, ok := acctsByKind[kind]; ok {
+			return cached
+		}
+		var out []accountInfo
+		for _, s := range accounts.SignedInFor(cfg, kind) {
+			out = append(out, accountInfo{ID: cmp.Or(s.ID, "default"), Label: s.Label})
+		}
+		acctsByKind[kind] = out
+		return out
+	}
 	list := []modelInfo{}
 	for providerID, provider := range cfg.Providers.Seq2() {
 		if provider.Disable {
 			continue
 		}
 		models := provider.AvailableModels()
+		accts := accountsFor(provider.Type)
 		for _, model := range models {
 			if term != "" && !slices.ContainsFunc([]string{provider.ID, provider.Name, model.ID, model.Name}, func(s string) bool {
 				return strings.Contains(strings.ToLower(s), term)
@@ -198,7 +224,8 @@ func printModelsJSON(w io.Writer, cfg *config.Config, term string) error {
 			list = append(list, modelInfo{
 				Provider: providerID, ProviderName: provider.Name, Model: model.ID, Name: model.Name,
 				ReasoningLevels: append([]string{}, model.ReasoningEffortLevels()...), DefaultReasoningEffort: model.Reasoning.DefaultEffortLevel,
-				Fast: cfg.ValidateFastMode(providerID, model.ID) == nil,
+				Fast:     cfg.ValidateFastMode(providerID, model.ID) == nil,
+				Accounts: accts,
 			})
 		}
 	}

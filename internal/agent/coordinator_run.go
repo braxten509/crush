@@ -251,7 +251,43 @@ func (c *coordinator) runTurn(ctx context.Context, accept *AcceptedRun, report *
 	call.sessionRun = sessionRun
 
 	beforeLoaded := c.skillTracker.LoadedNames()
-	result, originalErr := agent.Run(ctx, call)
+	startModel := model.ModelCfg
+	var originalErr error
+	for moves := 0; ; moves++ {
+		result, originalErr = agent.Run(ctx, call)
+		if originalErr == nil || c.interactiveTurn(ctx) || ctx.Err() != nil || moves >= nonInteractiveFallbackMoves {
+			break
+		}
+		if !c.nonInteractiveFallback(ctx, sessionID, startModel, model.ModelCfg, originalErr) {
+			break
+		}
+		if err := c.updateAgentModels(ctx, agent, agentName); err != nil {
+			originalErr = fmt.Errorf("failed to update models: %w", err)
+			break
+		}
+		nextModel, err := agent.ChatModel(ctx, sessionID)
+		if err != nil {
+			originalErr = err
+			break
+		}
+		nextCall, err := c.turnModelSettings(ctx, nextModel)
+		if err != nil {
+			originalErr = err
+			break
+		}
+		model = nextModel
+		nextCall.model = model
+		injectOpenrouterSessionID(nextCall.ProviderOptions, sessionID)
+		nextCall.SessionID = sessionID
+		nextCall.RunID = runID
+		nextCall.Channel = channel
+		nextCall.Prompt = limitRetryPrompt
+		nextCall.HostContext = c.hostContext.Get()
+		nextCall.OnComplete = onComplete
+		nextCall.NonInteractive = true
+		nextCall.sessionRun = sessionRun
+		call = nextCall
+	}
 	logTurnSkillUsage(sessionID, prompt, c.activeSkills, c.skillTracker, beforeLoaded)
 	c.handleAccountError(ctx, sessionID, model.ModelCfg, originalErr)
 

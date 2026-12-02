@@ -18,6 +18,7 @@ import (
 	"charm.land/fantasy"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/openchats"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -391,16 +392,24 @@ func (h *taskHub) env(sessionID string) []string {
 	return append(env, h.chatFolderEnv(sessionID)...)
 }
 
-// chatFolderEnv names the private folder of the chat sessionID belongs to.
+// chatFolderEnv names the private folder of the chat sessionID belongs to,
+// plus any parent branch folders it also has full access to.
 func (h *taskHub) chatFolderEnv(sessionID string) []string {
 	var sessions session.Service
+	var origins message.BranchOrigins
 	if h.c != nil {
 		sessions = h.c.sessions
+		origins, _ = h.c.messages.(message.BranchOrigins)
 	}
-	if dir := chatFolder(context.Background(), sessions, sessionID); dir != "" {
-		return []string{secretguard.ChatFolderEnv + "=" + dir}
+	own, parents := chatFolders(context.Background(), sessions, origins, sessionID)
+	if own == "" {
+		return nil
 	}
-	return nil
+	env := []string{secretguard.ChatFolderEnv + "=" + own}
+	if len(parents) > 0 {
+		env = append(env, secretguard.ParentChatFoldersEnv+"="+strings.Join(parents, string(os.PathListSeparator)))
+	}
+	return env
 }
 
 // BackgroundProcessName names the task result telling an agent that a

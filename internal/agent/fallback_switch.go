@@ -29,6 +29,10 @@ import (
 // until when counts as out.
 const fallbackGuessOut = 30 * time.Minute
 
+// fallbackCapacityOut is how long a single model counts as busy after a
+// server capacity rejection ("Selected model is at capacity").
+const fallbackCapacityOut = 6 * time.Minute
+
 // fallbackOut is an account that ran out: until when, and whether that
 // time came from the provider or is a guess.
 type fallbackOut struct {
@@ -208,8 +212,22 @@ func (c *coordinator) fallbackReadings(now time.Time, skip map[fallback.Account]
 // markOut counts acct as out until the reset time err names, else for
 // fallbackGuessOut. model is the model the turn ran on: when err is that
 // model's own limit, only the model counts as out there, and the account's
-// other models keep their room.
+// other models keep their room. A capacity rejection marks only that model
+// busy for a short cooldown and never looks refilled just because quota
+// remains on the account.
 func (c *coordinator) markOut(acct fallback.Account, model string, err error, now time.Time) {
+	if isCapacityError(err) {
+		o := fallbackOut{until: now.Add(fallbackCapacityOut), known: true, room: 100}
+		key := outKey{acct: acct, model: model}
+		c.fallback.mu.Lock()
+		if c.fallback.out == nil {
+			c.fallback.out = map[outKey]fallbackOut{}
+		}
+		c.fallback.out[key] = o
+		c.fallback.mu.Unlock()
+		c.saveFallbackMemory()
+		return
+	}
 	o := fallbackOut{until: now.Add(fallbackGuessOut)}
 	if reset, ok := resetTime(err.Error(), now); ok && reset.After(now) {
 		o = fallbackOut{until: reset, known: true}
@@ -245,10 +263,23 @@ func (c *coordinator) refilled(acct fallback.Account) {
 	c.saveFallbackMemory()
 }
 
-// isUsageLimit reports whether a turn failed because its account ran out.
+// isCapacityError reports whether a turn failed because the chosen model or
+// server is temporarily at capacity.
+func isCapacityError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	return cliagent.MatchesCapacityText(err.Error())
+}
+
+// isUsageLimit reports whether a turn failed because its account ran out or
+// its model hit a temporary capacity limit.
 func isUsageLimit(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
+	}
+	if isCapacityError(err) {
+		return true
 	}
 	if _, ok := resetTime(err.Error(), time.Now()); ok {
 		return true
@@ -281,9 +312,6 @@ func fallbackHolds(store *config.ConfigStore, m config.SelectedModel) bool {
 // fallbackBeforeTurn moves the chat first when the order says so: back to
 // an account that refilled, or on from one past its block's own limit.
 func (c *coordinator) fallbackBeforeTurn(ctx context.Context, sessionID string) {
-	if !c.interactiveTurn(ctx) {
-		return
-	}
 	if agent := c.currentAgent(); agent != nil && agent.IsSessionBusy(sessionID) {
 		return
 	}
@@ -296,10 +324,141 @@ func (c *coordinator) fallbackBeforeTurn(ctx context.Context, sessionID string) 
 		return
 	}
 	b := route.Blocks[route.at]
-	if !fallback.Full(c.fallbackReadings(c.fallback.clock(), nil)(fallback.BlockAccount(b, c.providerKind), cur.Model, b.MoveAtPercent), b.MoveAtPercent) {
+	acct := fallback.BlockAccount(b, c.providerKind)
+	var curReading fallback.Reading
+	if c.interactiveTurn(ctx) {
+		curReading = c.fallbackReadings(c.fallback.clock(), nil)(acct, cur.Model, b.MoveAtPercent)
+	} else {
+		// A fresh `crush run` process starts with no cached usage readings; check
+		// the current account's live usage before deciding whether to move off it.
+		curReading, _ = c.checks(ctx).read(acct, cur.Model, b.MoveAtPercent)
+	}
+	if !fallback.Full(curReading, b.MoveAtPercent) {
 		return
 	}
 	c.applyFallback(ctx, sessionID, route, false)
+}
+
+// nonInteractiveFallbackMoves bounds fallback moves inside one `crush run`.
+const nonInteractiveFallbackMoves = 6
+
+// nonInteractiveFallback synchronously follows the fallback order when a
+// non-interactive turn hits a usage limit or sign-in rejection, switching
+// accounts/models, redeeming refills, or waiting before returning true so the
+// caller continues the session in place.
+func (c *coordinator) nonInteractiveFallback(ctx context.Context, sessionID string, start, cur config.SelectedModel, err error) bool {
+	if agyNeedsSignIn(err) {
+		b, line, ok := c.nextAfterSignIn(ctx, start, cur)
+		if !ok {
+			return false
+		}
+		if err := c.switchModel(ctx, sessionID, fallback.Model(b)); err != nil {
+			slog.Warn("Could not switch after AGY requested sign-in", "error", err)
+			return false
+		}
+		c.fallbackNotice(ctx, sessionID, line)
+		return true
+	}
+	if !isUsageLimit(err) {
+		return false
+	}
+	route := c.fallbackRoute(start, cur, nil)
+	if route.at < 0 {
+		return false
+	}
+	cfg := c.cfg.Config()
+	from := fallback.Account{Kind: c.providerKind(cur.Provider), ID: cur.Account}
+	c.markOut(from, cur.Model, err, c.fallback.clock())
+	capacity := isCapacityError(err)
+	noRefill := map[fallback.Account]bool{}
+	if capacity {
+		noRefill[from] = true
+	}
+	for ctx.Err() == nil {
+		act := c.decide(ctx, route, nil, noRefill)
+		if ctx.Err() != nil {
+			return false
+		}
+		switch act.Kind {
+		case fallback.Switch:
+			b := route.Blocks[act.Block]
+			to := fallback.BlockAccount(b, c.providerKind)
+			if err := c.switchModel(ctx, sessionID, fallback.Model(b)); err != nil {
+				slog.Warn("The fallback order could not switch the model", "error", err)
+				return false
+			}
+			line := fmt.Sprintf("Switched to %s · %s: %s ran out.", accounts.Label(cfg, to.Kind, to.ID), c.modelName(b.Provider, b.Model), accounts.Label(cfg, from.Kind, from.ID))
+			if capacity {
+				line = fmt.Sprintf("Switched to %s · %s: %s is at capacity.", accounts.Label(cfg, to.Kind, to.ID), c.modelName(b.Provider, b.Model), c.modelName(cur.Provider, cur.Model))
+			}
+			c.fallbackNotice(ctx, sessionID, line)
+			return true
+		case fallback.Refill:
+			if act.Account.Kind != config.TypeCodexCLI {
+				return false
+			}
+			outcome, rerr := cliagent.ConsumeRefill(ctx, act.Account.ID)
+			if rerr != nil || (outcome != "reset" && outcome != "alreadyRedeemed") {
+				noRefill[act.Account] = true
+				continue
+			}
+			c.refilled(act.Account)
+			noRefill[act.Account] = true
+			line := fmt.Sprintf("Used a free refill on %s.", accounts.Label(cfg, act.Account.Kind, act.Account.ID))
+			if act.Block != route.at {
+				b := route.Blocks[act.Block]
+				checked := route.first(b)
+				if next := c.decide(ctx, checked, nil, noRefill); ctx.Err() != nil || next.Kind != fallback.Switch || next.Block != checked.preferred[0] {
+					continue
+				}
+				if err := c.switchModel(ctx, sessionID, fallback.Model(b)); err != nil {
+					return false
+				}
+				line = fmt.Sprintf("Used a free refill on %s and switched to it.", accounts.Label(cfg, act.Account.Kind, act.Account.ID))
+			}
+			c.fallbackNotice(ctx, sessionID, line)
+			return true
+		case fallback.Wait:
+			b := route.Blocks[act.Block]
+			to := fallback.BlockAccount(b, c.providerKind)
+			wait := act.Until.Sub(c.fallback.clock())
+			if !allowNonInteractiveWait(route, c.providerKind, to, wait) {
+				return false
+			}
+			atTime := act.Until.Add(limitRetryDelay)
+			c.fallbackNotice(ctx, sessionID, fmt.Sprintf("%s ran out. Waiting for %s to refill at %s.", accounts.Label(cfg, from.Kind, from.ID), accounts.Label(cfg, to.Kind, to.ID), atTime.Local().Format("3:04 PM")))
+			if delay := atTime.Sub(c.fallback.clock()); delay > 0 {
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return false
+				case <-timer.C:
+				}
+			}
+			route = route.first(b)
+			continue
+		}
+		return false
+	}
+	return false
+}
+
+// allowNonInteractiveWait reports whether the user's saved fallback order has an
+// explicit wait block for to that permits waiting for wait. Without one, a
+// non-interactive `crush run` fails fast on the usage limit instead of sleeping
+// for hours until an external timeout kills it.
+func allowNonInteractiveWait(route fallbackRoute, kindOf fallback.KindOf, to fallback.Account, wait time.Duration) bool {
+	for _, b := range route.Blocks[:route.saved] {
+		if b.Type != config.FallbackWait || fallback.BlockAccount(b, kindOf) != to {
+			continue
+		}
+		if b.MaxWaitMinutes > 0 && wait > time.Duration(b.MaxWaitMinutes)*time.Minute {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // A queued turn can finish after its original caller returned, including
@@ -374,19 +533,28 @@ func (c *coordinator) fallbackOnOutModel(ctx context.Context, sessionID string, 
 	if switchedAway {
 		return true
 	}
-	return c.applyFallback(ctx, sessionID, route, true)
+	return c.applyFallbackReason(ctx, sessionID, route, true, isCapacityError(err))
 }
 
 // applyFallback runs a checked decision, reconsidering the list if a refill fails.
 func (c *coordinator) applyFallback(ctx context.Context, sessionID string, order fallbackRoute, resume bool) bool {
+	return c.applyFallbackReason(ctx, sessionID, order, resume, false)
+}
+
+func (c *coordinator) applyFallbackReason(ctx context.Context, sessionID string, order fallbackRoute, resume, capacity bool) bool {
 	noRefill := map[fallback.Account]bool{}
 	at := order.at
 	cfg := c.cfg.Config()
 	now := c.fallback.clock()
 	from := fallback.BlockAccount(order.Blocks[at], c.providerKind)
+	if capacity {
+		noRefill[from] = true
+	}
 	why := "it ran out"
 	if !resume {
 		why = "by the fallback order"
+	} else if capacity {
+		why = "is at capacity"
 	}
 	for ctx.Err() == nil {
 		var ret *fallback.Return
@@ -420,6 +588,8 @@ func (c *coordinator) applyFallback(ctx context.Context, sessionID string, order
 			line := fmt.Sprintf("Switched to %s · %s: %s %s.", accounts.Label(cfg, to.Kind, to.ID), c.modelName(b.Provider, b.Model), accounts.Label(cfg, from.Kind, from.ID), why)
 			if !resume {
 				line = fmt.Sprintf("Switched to %s · %s by the fallback order.", accounts.Label(cfg, to.Kind, to.ID), c.modelName(b.Provider, b.Model))
+			} else if capacity {
+				line = fmt.Sprintf("Switched to %s · %s: %s is at capacity.", accounts.Label(cfg, to.Kind, to.ID), c.modelName(b.Provider, b.Model), c.modelName(order.Blocks[at].Provider, order.Blocks[at].Model))
 			}
 			if act.Return != nil {
 				line += fmt.Sprintf(" Back to %s once it refills at %s.", accounts.Label(cfg, from.Kind, from.ID), act.Return.At.Local().Format("3:04 PM"))
@@ -433,7 +603,11 @@ func (c *coordinator) applyFallback(ctx context.Context, sessionID string, order
 			b := order.Blocks[act.Block]
 			to := fallback.BlockAccount(b, c.providerKind)
 			atTime := act.Until.Add(limitRetryDelay)
-			c.fallbackNotice(ctx, sessionID, fmt.Sprintf("%s %s. Waiting for %s to refill. %s", accounts.Label(cfg, from.Kind, from.ID), why, accounts.Label(cfg, to.Kind, to.ID), limitRetryNote(atTime)))
+			waitLine := fmt.Sprintf("%s %s. Waiting for %s to refill. %s", accounts.Label(cfg, from.Kind, from.ID), why, accounts.Label(cfg, to.Kind, to.ID), limitRetryNote(atTime))
+			if capacity && act.Block == at {
+				waitLine = fmt.Sprintf("%s is at capacity. Waiting to try again. %s", c.modelName(order.Blocks[at].Provider, order.Blocks[at].Model), limitRetryNote(atTime))
+			}
+			c.fallbackNotice(ctx, sessionID, waitLine)
 			c.planWait(savedWait{
 				SessionID: sessionID, At: atTime, Kind: waitKindFallback,
 				Provider: b.Provider, Model: b.Model, Account: b.Account,

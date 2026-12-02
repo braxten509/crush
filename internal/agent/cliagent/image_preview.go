@@ -25,24 +25,27 @@ func imageFilename(path string) bool {
 // AGY and Codex can report a successful view with only the local path.
 // Capture it when the tool finishes so reopening the chat needs no file.
 func imagePreviews(m *Model, t Turn) func(Event) error {
-	var own string
+	var own, parents string
 	for _, env := range t.Env {
 		if value, ok := strings.CutPrefix(env, secretguard.ChatFolderEnv+"="); ok {
 			own = value
+		} else if value, ok := strings.CutPrefix(env, secretguard.ParentChatFoldersEnv+"="); ok {
+			parents = value
 		}
 	}
+	allowed := secretguard.AllowedChatFolders(own, parents)
 	return func(e Event) error {
 		if e.Type == EventToolResult && e.Name == tools.ViewToolName && !e.IsError && e.Data == "" {
 			var view tools.ViewResponseMetadata
 			if json.Unmarshal([]byte(e.Metadata), &view) == nil && (m.Kind == config.TypeCodexCLI || imageFilename(view.FilePath)) {
-				e.Data, e.MimeType = readPreview(view.FilePath, m.Dir, own)
+				e.Data, e.MimeType = readPreview(view.FilePath, m.Dir, allowed)
 			}
 		}
 		return t.Emit(e)
 	}
 }
 
-func readPreview(path, dir, own string) (string, string) {
+func readPreview(path, dir string, allowed []string) (string, string) {
 	if path == "" {
 		return "", ""
 	}
@@ -50,7 +53,7 @@ func readPreview(path, dir, own string) (string, string) {
 		path = filepath.Join(dir, path)
 	}
 	blocked := func(name string) bool {
-		return secretguard.BlockReasonInDir(tools.ViewToolName, []byte(marshal(map[string]string{"file_path": name})), own, dir) != ""
+		return secretguard.BlockReasonWithFolders(tools.ViewToolName, []byte(marshal(map[string]string{"file_path": name})), allowed, dir) != ""
 	}
 	if blocked(path) {
 		return "", ""

@@ -168,7 +168,10 @@ func (r *codexRun) handleNotification(msg rpcMessage) (done bool, err error) {
 	}
 	_ = json.Unmarshal(msg.Params, &params)
 	switch msg.Method {
+	case "error":
+		return r.handleErrorNotification(msg.Params)
 	case "item/agentMessage/delta":
+		r.sawModelOutput = true
 		r.writing = false
 		r.writingDeferred = false
 		if r.compacting {
@@ -177,6 +180,7 @@ func (r *codexRun) handleNotification(msg rpcMessage) (done bool, err error) {
 		r.textOpen = true
 		err = r.t.Emit(Event{Type: EventText, Text: params.Delta})
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
+		r.sawModelOutput = true
 		r.writing = false
 		r.writingDeferred = false
 		if r.compacting {
@@ -218,6 +222,7 @@ func (r *codexRun) handleNotification(msg rpcMessage) (done bool, err error) {
 			})
 		}
 	case "turn/plan/updated":
+		r.sawModelOutput = true
 		var up struct {
 			Plan any `json:"plan"`
 		}
@@ -231,6 +236,9 @@ func (r *codexRun) handleNotification(msg rpcMessage) (done bool, err error) {
 		r.compacting = false
 		err = r.t.Emit(Event{Type: EventCompacting})
 	case "item/started":
+		if params.Item.Type != "userMessage" {
+			r.sawModelOutput = true
+		}
 		r.writing = false
 		r.writingDeferred = false
 		r.openItems[params.Item.ID] = params.Item.Type
@@ -240,6 +248,72 @@ func (r *codexRun) handleNotification(msg rpcMessage) (done bool, err error) {
 		err = r.handleItemCompleted(params.Item)
 	}
 	return err != nil, err
+}
+
+// handleErrorNotification handles Codex app-server "error" notifications.
+// Terminal errors and capacity/usage-limit errors end the turn right away so
+// Crush shows the message (and can fall back) instead of waiting silently.
+func (r *codexRun) handleErrorNotification(raw json.RawMessage) (bool, error) {
+	var notice struct {
+		Error struct {
+			Message           string          `json:"message"`
+			AdditionalDetails string          `json:"additionalDetails"`
+			CodexErrorInfo    json.RawMessage `json:"codexErrorInfo"`
+		} `json:"error"`
+		WillRetry bool   `json:"willRetry"`
+		TurnID    string `json:"turnId"`
+	}
+	if json.Unmarshal(raw, &notice) != nil {
+		return false, nil
+	}
+	if notice.TurnID != "" {
+		if active := r.active.Load(); active != nil && active[1] != "" && active[1] != notice.TurnID {
+			return false, nil
+		}
+	}
+	detail := codexErrorDetail(notice.Error.Message, notice.Error.AdditionalDetails, string(notice.Error.CodexErrorInfo))
+	if !notice.WillRetry {
+		if detail == "" {
+			detail = "turn failed"
+		}
+		return true, errors.New("Codex: " + detail)
+	}
+	if codexFailFastError(detail, string(notice.Error.CodexErrorInfo)) {
+		r.cancel()
+		if detail == "" {
+			detail = "Selected model is at capacity. Please try a different model."
+		}
+		return true, errors.New("Codex: " + detail)
+	}
+	return false, nil
+}
+
+func codexErrorDetail(message, additional, info string) string {
+	message = strings.TrimSpace(message)
+	additional = strings.TrimSpace(additional)
+	switch {
+	case additional != "" && (message == "" || strings.HasPrefix(strings.ToLower(message), "reconnecting")):
+		return additional
+	case message != "" && additional != "" && !strings.Contains(message, additional):
+		if MatchesCapacityText(additional) || MatchesUsageLimitText(additional) {
+			return additional
+		}
+		return message + ": " + additional
+	case message != "":
+		return message
+	case additional != "":
+		return additional
+	default:
+		return strings.Trim(strings.TrimSpace(info), `"`)
+	}
+}
+
+func codexFailFastError(detail, info string) bool {
+	if MatchesCapacityText(detail) || MatchesCapacityText(info) || MatchesUsageLimitText(detail) || MatchesUsageLimitText(info) {
+		return true
+	}
+	lower := strings.ToLower(detail + " " + info)
+	return strings.Contains(lower, "too many requests") || strings.Contains(lower, "429") || strings.Contains(lower, "usagelimitexceeded")
 }
 
 func (r *codexRun) handleTokenUsage(params codexParams) error {

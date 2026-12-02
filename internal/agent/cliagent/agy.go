@@ -191,6 +191,10 @@ func ensureAGYGuardHookAt(path, command string) error {
 // on to the next account instead of failing the turn.
 var usageLimitPattern = regexp.MustCompile(`(?i)usage limit|limit reached|hit your limit|out of (extra )?(?:usage|quota|credits)|rate.?limit|quota (?:exceeded|reached|exhausted)|exhausted your quota|credits balance is too low|prepaid balance is insufficient|can.t use your \w+ subscription|past due`)
 
+// capacityErrorPattern recognizes a temporary server or model capacity error
+// ("Selected model is at capacity. Please try a different model.").
+var capacityErrorPattern = regexp.MustCompile(`(?i)at capacity|server.?overloaded|overloaded_error|model is overloaded|temporarily overloaded|capacity is unavailable`)
+
 // agyResetWarningPattern recognizes a reset time inside an AGY warning chunk
 // ("Resets in 112h43m38s", "try again at 5:20 PM").
 var agyResetWarningPattern = regexp.MustCompile(`(?i)\b(?:resets?|try again|available again|retry)\s+(?:(?:in|at|on)\s+)?(?:\d|(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s)`)
@@ -199,6 +203,12 @@ var agyResetWarningPattern = regexp.MustCompile(`(?i)\b(?:resets?|try again|avai
 // or billing limit without relying on a reset time.
 func MatchesUsageLimitText(text string) bool {
 	return usageLimitPattern.MatchString(text)
+}
+
+// MatchesCapacityText reports whether text names a temporary model or server
+// capacity error.
+func MatchesCapacityText(text string) bool {
+	return capacityErrorPattern.MatchString(text)
 }
 
 // agyUsageWarning extracts the reason from an AGY ACP warning chunk

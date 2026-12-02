@@ -108,6 +108,36 @@ func TestCodexQuietWorkSurvivesStallRecovery(t *testing.T) {
 	}
 }
 
+// A Codex capacity retry sleep must fail fast with the real capacity message
+// instead of hanging silently on "Waiting for the model".
+func TestCodexFailsFastOnCapacityRetry(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+read -r line
+echo '{"id":"1","result":{}}'
+read -r line
+read -r line
+echo '{"id":"2","result":{"thread":{"id":"th"}}}'
+read -r line
+echo '{"id":"3","result":{"turn":{"id":"tu"}}}'
+echo '{"method":"item/started","params":{"item":{"id":"u1","type":"userMessage"}}}'
+echo '{"method":"item/completed","params":{"item":{"id":"u1","type":"userMessage"}}}'
+echo '2026-12-02T08:14:22Z WARN codex_core::responses_retry: stream disconnected - retrying sampling request (1/5 in 364.99s)... turn_id=tu retries=1 max_retries=5 sampling_error=Selected model is at capacity. Please try a different model.' >&2
+cat >/dev/null
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "codex"), []byte(script), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	provider := NewProvider(config.TypeCodexCLI, dir, dir, nil, nil, "", false, "", false)
+	model, err := provider.LanguageModel(t.Context(), "gpt-6.2-astra")
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	err = model.(*Model).Run(ctx, Turn{Prompt: "test", StallRetry: 200 * time.Millisecond, Emit: func(Event) error { return nil }})
+	require.Error(t, err)
+	require.True(t, MatchesCapacityText(err.Error()), "expected capacity error, got %q", err.Error())
+}
+
 type codexRequestBuffer struct{ bytes.Buffer }
 
 func (*codexRequestBuffer) Close() error { return nil }

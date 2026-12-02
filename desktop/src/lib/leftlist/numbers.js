@@ -92,6 +92,7 @@ function listedChats(now) {
     byId,
     parentOf,
     here: inFolder,
+    switchingTo: conn.switchingTo,
     // A shown terminal takes the band; no chat stays marked open beside it.
     selectedId: shownTerminal() ? "" : sessions.currentId,
     busy,

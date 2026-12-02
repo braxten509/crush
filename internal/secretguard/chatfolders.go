@@ -22,8 +22,11 @@ const (
 	// ChatFolderEnv names the chat's own folder for agent processes and
 	// the hooks they run.
 	ChatFolderEnv = "CRUSH_CHAT_DIR"
+	// ParentChatFoldersEnv names parent/ancestor branched chats' folders
+	// (path-list separated) that this chat also has full access to.
+	ParentChatFoldersEnv = "CRUSH_PARENT_CHAT_DIRS"
 	// ChatFolderReason is what the agent sees when a tool call is blocked.
-	ChatFolderReason = "Blocked: this names another chat's private folder (or the list of them) in ~/.cache/crush-chats. Use only your own chat's folder, named in your instructions."
+	ChatFolderReason = "Blocked: this names another chat's private folder (or the list of them) in ~/.cache/crush-chats. Use only your own chat's folder (and its parent chat folders, if branched), named in your instructions."
 )
 
 var (
@@ -42,12 +45,43 @@ func ChatFoldersRoot() string {
 	return filepath.Join(dir, ChatFoldersName)
 }
 
+// SplitChatFolders splits a path-list value (such as CRUSH_PARENT_CHAT_DIRS)
+// into non-empty folder paths.
+func SplitChatFolders(value string) []string {
+	if value == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range filepath.SplitList(value) {
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// AllowedChatFolders combines a chat's own folder with any parent branch
+// folders from CRUSH_PARENT_CHAT_DIRS.
+func AllowedChatFolders(own, parents string) []string {
+	var out []string
+	if own != "" {
+		out = append(out, own)
+	}
+	return append(out, SplitChatFolders(parents)...)
+}
+
 // BlocksChatFolder reports whether a tool call with this JSON input names
 // a chat folder other than own (the full path of the caller's chat folder,
 // or "" outside a chat, where every chat folder is off limits).
 // Write and edit tools are checked by their target path only, so code and
 // notes may mention the folder.
 func BlocksChatFolder(tool string, input []byte, own string) bool {
+	return BlocksChatFolders(tool, input, SplitChatFolders(own))
+}
+
+// BlocksChatFolders is like [BlocksChatFolder], allowing every folder in
+// allowed (the chat's own folder plus any parent branch folders).
+func BlocksChatFolders(tool string, input []byte, allowed []string) bool {
 	var value any
 	if json.Unmarshal(input, &value) != nil {
 		value = string(input)
@@ -74,9 +108,16 @@ func BlocksChatFolder(tool string, input []byte, own string) bool {
 			return true
 		}
 	}
-	ownID := ""
-	if own != "" {
-		ownID = filepath.Base(own)
+	allowedIDs := make([]string, 0, len(allowed))
+	for _, dir := range allowed {
+		if dir == "" {
+			continue
+		}
+		id := filepath.Base(filepath.Clean(dir))
+		if id == "." || id == ".." || id == "/" {
+			continue
+		}
+		allowedIDs = append(allowedIDs, strings.ToLower(id))
 	}
 	lower := strings.ToLower(text)
 	for rest := lower; ; {
@@ -85,27 +126,39 @@ func BlocksChatFolder(tool string, input []byte, own string) bool {
 			return false
 		}
 		rest = rest[i+len(ChatFoldersName):]
-		if ownID == "" || !strings.HasPrefix(rest, "/"+strings.ToLower(ownID)) {
-			return true
-		}
-		after := rest[1+len(ownID):]
-		if after != "" && (isNameByte(after[0]) || hasClimbInToken(after, quotedStops(lower[:len(lower)-len(after)], stops))) {
+		if !matchesAllowedChatFolder(rest, lower, stops, allowedIDs) {
 			return true
 		}
 	}
 }
 
-func envClimbs(text, stops string) bool {
-	for rest := text; ; {
-		i := strings.Index(rest, ChatFolderEnv)
-		if i < 0 {
-			return false
+func matchesAllowedChatFolder(rest, lower, stops string, allowedIDs []string) bool {
+	for _, id := range allowedIDs {
+		if !strings.HasPrefix(rest, "/"+id) {
+			continue
 		}
-		rest = strings.TrimPrefix(rest[i+len(ChatFolderEnv):], "}")
-		if hasClimbInToken(rest, quotedStops(text[:len(text)-len(rest)], stops)) {
+		after := rest[1+len(id):]
+		if after == "" || (!isNameByte(after[0]) && !hasClimbInToken(after, quotedStops(lower[:len(lower)-len(after)], stops))) {
 			return true
 		}
 	}
+	return false
+}
+
+func envClimbs(text, stops string) bool {
+	for _, envName := range []string{ChatFolderEnv, ParentChatFoldersEnv} {
+		for rest := text; ; {
+			i := strings.Index(rest, envName)
+			if i < 0 {
+				break
+			}
+			rest = strings.TrimPrefix(rest[i+len(envName):], "}")
+			if hasClimbInToken(rest, quotedStops(text[:len(text)-len(rest)], stops)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // quotedStops narrows a command's path stops when the path sits inside an

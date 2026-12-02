@@ -677,3 +677,46 @@ for line in sys.stdin:
 	require.Error(t, err)
 	return err
 }
+
+func TestNonInteractiveFallbackSameModel(t *testing.T) {
+	blocks := []config.FallbackBlock{
+		useBlock(config.TypeCodexCLI, "", "gpt-5.6-sol"),
+		useBlock(config.TypeCodexCLI, "codex-2", "gpt-5.6-sol"),
+		useBlock(config.TypeClaudeCode, "", "opus"),
+	}
+	usage := map[string]float64{
+		"codex-cli/":        100,
+		"codex-cli/codex-2": 20,
+		"claude-code/":      10,
+	}
+	c, sid := fallbackCoordinator(t, blocks, usage, nil)
+	c.cfg.Config().Options.FallbackSameModel = true
+
+	// Non-interactive turn moves off a full account before starting.
+	niCtx := WithNonInteractive(t.Context())
+	c.fallbackBeforeTurn(niCtx, sid)
+	got := chatModelOf(t, c, sid)
+	require.Equal(t, string(config.TypeCodexCLI), got.Provider)
+	require.Equal(t, "gpt-5.6-sol", got.Model)
+	require.Equal(t, "codex-2", got.Account)
+
+	// When the last same-model account runs out, FallbackSameModel refuses to
+	// switch to Claude Opus even though Claude Opus is next in the fallback list.
+	usage["codex-cli/codex-2"] = 100
+	moved := c.nonInteractiveFallback(niCtx, sid, fallbackModelOf(blocks[0]), got, errors.New("You've hit your usage limit."))
+	require.False(t, moved)
+	require.Equal(t, "codex-2", chatModelOf(t, c, sid).Account)
+	require.Equal(t, string(config.TypeCodexCLI), chatModelOf(t, c, sid).Provider)
+
+	// Mid-run fallback switches synchronously when another same-model account has room.
+	usage["codex-cli/"] = 10
+	setChatModel(t, c, sid, fallbackModelOf(blocks[0]))
+	usage["codex-cli/"] = 100
+	usage["codex-cli/codex-2"] = 15
+	moved = c.nonInteractiveFallback(niCtx, sid, fallbackModelOf(blocks[0]), fallbackModelOf(blocks[0]), errors.New("You've hit your usage limit."))
+	require.True(t, moved)
+	got = chatModelOf(t, c, sid)
+	require.Equal(t, string(config.TypeCodexCLI), got.Provider)
+	require.Equal(t, "gpt-5.6-sol", got.Model)
+	require.Equal(t, "codex-2", got.Account)
+}

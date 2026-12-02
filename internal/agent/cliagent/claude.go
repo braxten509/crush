@@ -117,6 +117,11 @@ type claudeKey struct {
 	bypass, fast                bool
 	ultracode                   bool
 	noMCP                       bool
+	// env is the extra process environment ([Turn.Env]); a kept process
+	// started without a chat's tracking variables must not be reused.
+	env string
+	// hasInstructions is whether [Turn.Instructions] was passed at startup.
+	hasInstructions bool
 	// stall is [Turn.StallRetry]; a process started with another keeps
 	// the old limit, so a change starts a new one.
 	stall time.Duration
@@ -431,7 +436,7 @@ type claudeRun struct {
 }
 
 func runClaude(ctx context.Context, m *Model, t Turn) error {
-	key := claudeKey{dir: m.Dir, model: m.ID, effort: t.Effort, account: m.Account, fast: m.ServiceTier == "fast", ultracode: m.Ultracode, bypass: !t.NoTools && m.autoApproved(t.SessionID), noMCP: m.NoMCP, stall: t.StallRetry, background: t.AutoBackground}
+	key := claudeKey{dir: m.Dir, model: m.ID, effort: t.Effort, account: m.Account, fast: m.ServiceTier == "fast", ultracode: m.Ultracode, bypass: !t.NoTools && m.autoApproved(t.SessionID), noMCP: m.NoMCP, env: strings.Join(t.Env, "\x00"), hasInstructions: t.Instructions != "", stall: t.StallRetry, background: t.AutoBackground}
 	// A sub-agent runs one turn, so its process isn't kept for more.
 	keep := !t.NoTools && t.SessionID != "" && !m.Guarded
 	var live *claudeLive

@@ -78,3 +78,96 @@ cat >/dev/null
 	require.NoError(t, err)
 	require.Contains(t, string(got), "\nCLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS=120000\n")
 }
+
+// A kept Claude or Codex process started without a chat's tracking
+// environment (or without instructions on Claude) must not be reused by a
+// turn that requires them, while edits to instruction text keep the process.
+func TestKeptCLIDoesNotReuseMismatchedEnvOrInstructions(t *testing.T) {
+	t.Run("claude", func(t *testing.T) {
+		dir := t.TempDir()
+		starts := filepath.Join(dir, "starts")
+		script := `#!/bin/sh
+echo start >> "` + starts + `"
+read -r _
+while read -r _; do
+	echo '{"type":"system","subtype":"init","session_id":"s1"}'
+	echo '{"type":"result","subtype":"success","result":"ok"}'
+done
+`
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0o755))
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		sid := "claude-env-key"
+		t.Cleanup(func() { _ = CloseForLock(sid) })
+		m := &Model{Kind: config.TypeClaudeCode, ID: "m", Dir: t.TempDir()}
+		run := func(env []string, instructions string) {
+			require.NoError(t, m.Run(t.Context(), Turn{
+				SessionID:    sid,
+				Prompt:       "hi",
+				Resume:       "s1",
+				Env:          env,
+				Instructions: instructions,
+				Emit:         func(Event) error { return nil },
+			}))
+		}
+		tracking := []string{"CRUSH_TASKS_DIR=/tmp/t", "CRUSH_SESSION_ID=" + sid}
+
+		run(nil, "")              // Start #1: missing tracking env and instructions.
+		run(tracking, "")         // Start #2: tracking env added, still no instructions.
+		run(tracking, "rules v1") // Start #3: instructions added.
+		run(tracking, "rules v2") // Reuses #3: instruction text edit must keep process.
+
+		data, err := os.ReadFile(starts)
+		require.NoError(t, err)
+		require.Equal(t, "start\nstart\nstart\n", string(data))
+	})
+
+	t.Run("codex", func(t *testing.T) {
+		dir := t.TempDir()
+		starts := filepath.Join(dir, "starts")
+		script := `#!/bin/sh
+echo start >> "` + starts + `"
+while IFS= read -r line; do
+	case "$line" in
+		*'"method":"initialize"'*)
+			echo '{"id":"1","result":{}}'
+			;;
+		*'"method":"hooks/list"'*)
+			echo '{"id":"hooks","result":{"data":[]}}'
+			;;
+		*'"method":"thread/start"'*|*'"method":"thread/resume"'*)
+			echo '{"id":"2","result":{"thread":{"id":"th1"}}}'
+			;;
+		*'"method":"turn/start"'*)
+			echo '{"id":"3","result":{"turn":{"id":"tu1"}}}'
+			echo '{"method":"turn/completed","params":{"turn":{"id":"tu1","status":"completed"}}}'
+			;;
+	esac
+done
+`
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "codex"), []byte(script), 0o755))
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		sid := "codex-env-key"
+		t.Cleanup(func() { _ = CloseForLock(sid) })
+		m := &Model{Kind: config.TypeCodexCLI, ID: "m", Dir: t.TempDir()}
+		run := func(env []string) {
+			require.NoError(t, m.Run(t.Context(), Turn{
+				SessionID: sid,
+				Prompt:    "hi",
+				Resume:    "th1",
+				Env:       env,
+				Emit:      func(Event) error { return nil },
+			}))
+		}
+		tracking := []string{"CRUSH_TASKS_DIR=/tmp/t", "CRUSH_SESSION_ID=" + sid}
+
+		run(nil)      // Start #1: missing tracking env.
+		run(tracking) // Start #2: tracking env added.
+		run(tracking) // Reuses #2.
+
+		data, err := os.ReadFile(starts)
+		require.NoError(t, err)
+		require.Equal(t, "start\nstart\n", string(data))
+	})
+}

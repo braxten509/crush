@@ -2,12 +2,17 @@ package agent
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
 	"charm.land/fantasy"
 
 	"github.com/charmbracelet/crush/internal/agent/cliagent"
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
@@ -249,4 +254,77 @@ func TestCLISteeredPromptKeepsAgentWorking(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, msgs, 1)
 	require.Equal(t, question, msgs[0].Content().String())
+}
+
+// Summarizing a chat when no CLI process is parked must still pass Crush's
+// tracking environment and instructions so the kept process works normally
+// on every following turn.
+func TestCLISummarizePassesTrackingEnvAndInstructions(t *testing.T) {
+	binDir := t.TempDir()
+	capture := filepath.Join(binDir, "capture.txt")
+	script := `#!/bin/sh
+{
+	printf 'TASKS_DIR=%s\n' "$CRUSH_TASKS_DIR"
+	printf 'SESSION_ID=%s\n' "$CRUSH_SESSION_ID"
+	for arg in "$@"; do
+		printf 'ARG=%s\n' "$arg"
+	done
+} > "` + capture + `"
+read -r _
+while read -r _; do
+	echo '{"type":"system","subtype":"init","session_id":"s1"}'
+	echo '{"type":"assistant","message":{"content":[{"type":"text","text":"summary"}]}}'
+	echo '{"type":"result","subtype":"success","result":"summary"}'
+done
+`
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "claude"), []byte(script), 0o755))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	env := testEnv(t)
+	h := registerTestHub(t)
+	h.c = &coordinator{cfg: config.NewTestStore(&config.Config{Providers: csync.NewMap[string, config.ProviderConfig]()})}
+	sa := NewSessionAgent(SessionAgentOptions{Sessions: env.sessions, Messages: env.messages, Tasks: h}).(*sessionAgent)
+	sess, err := env.sessions.Create(t.Context(), "summary")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = cliagent.CloseForLock(sess.ID) })
+
+	provider := cliagent.NewProvider(config.TypeClaudeCode, t.TempDir(), t.TempDir(), env.permissions, nil, "", false, "", false)
+	lm, err := provider.LanguageModel(t.Context(), "opus")
+	require.NoError(t, err)
+	model := lm.(*cliagent.Model)
+
+	first, err := env.messages.Create(t.Context(), sess.ID, message.CreateMessageParams{
+		Role:  message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: "hello"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, model.Links.Set(sess.ID, config.TypeClaudeCode, cliagent.Link{Native: "s1", Through: first.ID}))
+
+	summary, err := env.messages.Create(t.Context(), sess.ID, message.CreateMessageParams{
+		Role:             message.Assistant,
+		Model:            "opus",
+		Provider:         string(config.TypeClaudeCode),
+		IsSummaryMessage: true,
+	})
+	require.NoError(t, err)
+
+	resp, err := sa.cliSummarize(t.Context(), model, sess.ID, "", []message.Message{first}, "summarize", &summary)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+
+	got, err := os.ReadFile(capture)
+	require.NoError(t, err)
+	lines := strings.Split(string(got), "\n")
+	require.Contains(t, lines, "TASKS_DIR="+h.dir)
+	require.Contains(t, lines, "SESSION_ID="+sess.ID)
+	idx := -1
+	for i, line := range lines {
+		if line == "ARG=--append-system-prompt" {
+			idx = i
+			break
+		}
+	}
+	require.GreaterOrEqual(t, idx, 0, "summary process must receive Crush instructions")
+	require.Less(t, idx+1, len(lines))
+	require.True(t, strings.HasPrefix(lines[idx+1], "ARG=") && len(lines[idx+1]) > len("ARG="))
 }

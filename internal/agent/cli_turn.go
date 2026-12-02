@@ -113,30 +113,7 @@ func (a *sessionAgent) cliStream(m *cliagent.Model, call SessionAgentCall, hando
 		skillPolicy := currentNativeSkillPolicy(a.cfg)
 		memoryNote := memoryStatus().AgentNote()
 		turnedOff := func() []session.KeptSkill { return a.sessionTurnedOffSkills(ctx, call.SessionID) }
-		env := slices.Clone(m.Env)
-		var instructions, taskInstructions, taskInstructionsHash string
-		if a.tasks != nil {
-			taskInstructions = a.tasks.instructions()
-			taskInstructionsHash = fmt.Sprintf("%x", sha256.Sum256([]byte(taskInstructions)))
-			env = append(env, a.tasks.env(call.SessionID)...)
-			if m.Kind == config.TypeClaudeCode {
-				// Claude takes them as part of its system prompt, which
-				// survives its own compaction.
-				instructions = taskInstructions
-			}
-		}
-		// Native memory is disabled; every CLI receives Crush's shared store.
-		shared := sharedCLIInstructions
-		if note := chatFolderNote(envValue(env, secretguard.ChatFolderEnv)); note != "" {
-			shared += "\n\n" + note
-		}
-		if a.isSubAgent {
-			shared += "\n\n" + subAgentCommandNote
-		}
-		memory := shared + "\n\n" + memoryInstructions(m.Dir, a.isSubAgent)
-		if m.Kind == config.TypeClaudeCode && memory != "" {
-			instructions = memory + "\n\n" + instructions
-		}
+		tc := a.cliTurnContext(m, call.SessionID)
 		// wrap adds the turn's notes to a handoff prompt. A retry in a fresh
 		// session calls it again, so it keeps every note the first try had.
 		wrap := func(text string, link cliagent.Link, resume string) string {
@@ -152,11 +129,11 @@ func (a *sessionAgent) cliStream(m *cliagent.Model, call SessionAgentCall, hando
 			if kept := cliKeptSkillsText(call.SessionID, string(m.Kind), a.sessionKeptSkills(ctx, call.SessionID, true), turnedOff, resume == ""); kept != "" {
 				text = kept + "\n\n" + text
 			}
-			if a.tasks != nil && m.Kind != config.TypeClaudeCode && (resume == "" || !link.Tasks || link.TaskInstructionsHash != taskInstructionsHash) {
-				text = taskInstructions + "\n\n" + text
+			if a.tasks != nil && m.Kind != config.TypeClaudeCode && (resume == "" || !link.Tasks || link.TaskInstructionsHash != tc.taskInstructionsHash) {
+				text = tc.taskInstructions + "\n\n" + text
 			}
-			if m.Kind != config.TypeClaudeCode && memory != "" && (resume == "" || !link.SharedInstructions) {
-				text = memory + "\n\n" + text
+			if m.Kind != config.TypeClaudeCode && tc.memory != "" && (resume == "" || !link.SharedInstructions) {
+				text = tc.memory + "\n\n" + text
 			}
 			return text
 		}
@@ -171,7 +148,7 @@ func (a *sessionAgent) cliStream(m *cliagent.Model, call SessionAgentCall, hando
 		defer s.returnUnsteered()
 		// Prompts sent mid-turn go in at the next tool boundary (see
 		// steerCalls), or wait for the turn to end if no tool runs.
-		turn := cliagent.Turn{SessionID: call.SessionID, Prompt: text, Continue: call.CLIContinue, Attachments: call.Attachments, Resume: resume, Effort: effort, Emit: s.handle, Steer: s.steer, SteerInput: s.steerWithImages, SteerReady: s.steerReady, Env: env, Instructions: instructions}
+		turn := cliagent.Turn{SessionID: call.SessionID, Prompt: text, Continue: call.CLIContinue, Attachments: call.Attachments, Resume: resume, Effort: effort, Emit: s.handle, Steer: s.steer, SteerInput: s.steerWithImages, SteerReady: s.steerReady, Env: tc.env, Instructions: tc.instructions}
 		if m.Kind == config.TypeAGYCLI && a.tasks != nil && !a.isSubAgent && !m.Guarded && !m.ReadOnly {
 			key, end := a.tasks.beginAGYCommands(ctx, call.SessionID)
 			defer end()
@@ -195,7 +172,7 @@ func (a *sessionAgent) cliStream(m *cliagent.Model, call SessionAgentCall, hando
 		// The link is saved the moment the native session has a name, so a
 		// lock finds the CLI's copy even when the turn is stopped at once.
 		s.onNative = func(native string) {
-			a.saveCLILink(context.WithoutCancel(ctx), m, call.SessionID, native, a.tasks != nil, taskInstructionsHash)
+			a.saveCLILink(context.WithoutCancel(ctx), m, call.SessionID, native, a.tasks != nil, tc.taskInstructionsHash)
 		}
 		nameNew := func() {
 			if turn.Fork == nil && turn.Resume == "" && cliagent.ChoosesSession(m.Kind) {
@@ -228,7 +205,7 @@ func (a *sessionAgent) cliStream(m *cliagent.Model, call SessionAgentCall, hando
 		// to here; the next turn resumes it and only hands over what other
 		// agents add in between.
 		if s.native != "" {
-			a.saveCLILink(context.WithoutCancel(ctx), m, call.SessionID, s.native, a.tasks != nil, taskInstructionsHash)
+			a.saveCLILink(context.WithoutCancel(ctx), m, call.SessionID, s.native, a.tasks != nil, tc.taskInstructionsHash)
 		}
 		if err != nil {
 			return nil, err
@@ -244,6 +221,44 @@ func (a *sessionAgent) cliStream(m *cliagent.Model, call SessionAgentCall, hando
 		}
 		return s.result(), nil
 	}
+}
+
+type cliTurnContext struct {
+	env                  []string
+	instructions         string
+	taskInstructions     string
+	taskInstructionsHash string
+	memory               string
+}
+
+// cliTurnContext builds the environment and Crush instructions a CLI process
+// needs for sessionID, shared by normal turns and summaries so a process
+// started for a summary carries the same task tracking and prompt setup.
+func (a *sessionAgent) cliTurnContext(m *cliagent.Model, sessionID string) cliTurnContext {
+	c := cliTurnContext{env: slices.Clone(m.Env)}
+	if a.tasks != nil {
+		c.taskInstructions = a.tasks.instructions()
+		c.taskInstructionsHash = fmt.Sprintf("%x", sha256.Sum256([]byte(c.taskInstructions)))
+		c.env = append(c.env, a.tasks.env(sessionID)...)
+		if m.Kind == config.TypeClaudeCode {
+			// Claude takes them as part of its system prompt, which
+			// survives its own compaction.
+			c.instructions = c.taskInstructions
+		}
+	}
+	// Native memory is disabled; every CLI receives Crush's shared store.
+	shared := sharedCLIInstructions
+	if note := chatFolderNote(envValue(c.env, secretguard.ChatFolderEnv)); note != "" {
+		shared += "\n\n" + note
+	}
+	if a.isSubAgent {
+		shared += "\n\n" + subAgentCommandNote
+	}
+	c.memory = shared + "\n\n" + memoryInstructions(m.Dir, a.isSubAgent)
+	if m.Kind == config.TypeClaudeCode && c.memory != "" {
+		c.instructions = c.memory + "\n\n" + c.instructions
+	}
+	return c
 }
 
 // cliSummarize writes the session summary from inside the CLI's own session,
@@ -268,13 +283,15 @@ func (a *sessionAgent) cliSummarize(ctx context.Context, m *cliagent.Model, sess
 		return nil, nil
 	}
 	var total, last fantasy.Usage
-	// The same limits as the chat's own turns, so the summary can use the
-	// chat's kept process instead of closing it.
+	// The same limits, environment, and instructions as the chat's own turns,
+	// so the summary can reuse the chat's kept process and a fresh process
+	// started here still tracks background tasks, questions, and helpers.
+	tc := a.cliTurnContext(m, sessionID)
 	var stallRetry, autoBackground time.Duration
 	if a.cfg != nil {
 		stallRetry, autoBackground = a.cfg.Config().Options.GetStallRetry(), a.cfg.Config().Options.GetAutoBackground()
 	}
-	err = m.Run(ctx, cliagent.Turn{SessionID: sessionID, Prompt: text, Resume: resume, Effort: effort, StallRetry: stallRetry, AutoBackground: autoBackground, Emit: func(e cliagent.Event) error {
+	err = m.Run(ctx, cliagent.Turn{SessionID: sessionID, Prompt: text, Resume: resume, Effort: effort, Env: tc.env, Instructions: tc.instructions, StallRetry: stallRetry, AutoBackground: autoBackground, Emit: func(e cliagent.Event) error {
 		switch e.Type {
 		case cliagent.EventText:
 			summary.AppendContent(e.Text)

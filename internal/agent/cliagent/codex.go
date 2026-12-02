@@ -135,6 +135,9 @@ func codexGuardTrust(result json.RawMessage) map[string]any {
 type codexKey struct {
 	dir, model, tier, approval, sandbox, account string
 	noMCP                                        bool
+	// env is the extra process environment ([Turn.Env]); a kept process
+	// started without a chat's tracking variables must not be reused.
+	env string
 }
 
 // codexLive is a Codex process kept open between the turns of one Crush
@@ -231,7 +234,7 @@ type codexRun struct {
 
 func runCodex(ctx context.Context, m *Model, t Turn) error {
 	r := newCodexRun(ctx, m, t)
-	key := codexKey{dir: m.Dir, model: m.ID, tier: m.ServiceTier, approval: r.approval, sandbox: r.sandbox, account: m.Account, noMCP: m.NoMCP}
+	key := codexKey{dir: m.Dir, model: m.ID, tier: m.ServiceTier, approval: r.approval, sandbox: r.sandbox, account: m.Account, noMCP: m.NoMCP, env: strings.Join(t.Env, "\x00")}
 	// A sub-agent runs one turn, so its process isn't kept for more.
 	keep := !t.NoTools && t.SessionID != "" && !m.Guarded
 	live, lines, err := r.open(keep, key)

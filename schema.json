@@ -253,6 +253,9 @@
         "on": {
           "type": "boolean"
         },
+        "accounts_first": {
+          "type": "boolean"
+        },
         "blocks": {
           "items": {
             "$ref": "#/$defs/FallbackBlock"

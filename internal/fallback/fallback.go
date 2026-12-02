@@ -211,6 +211,15 @@ func OnOut(order config.FallbackOrder, kindOf KindOf, at int, read Readings, now
 	if k := comeBackWithRoom(order, kindOf, at, read); k >= 0 {
 		return Action{Kind: Switch, Block: k}
 	}
+	return next(order, kindOf, at, read, now, noRefill)
+}
+
+// FromStart follows the saved list for a chat whose account is outside it.
+func FromStart(order config.FallbackOrder, kindOf KindOf, read Readings, now time.Time, noRefill map[Account]bool) Action {
+	return next(order, kindOf, -1, read, now, noRefill)
+}
+
+func next(order config.FallbackOrder, kindOf KindOf, at int, read Readings, now time.Time, noRefill map[Account]bool) Action {
 	var ret *Return
 	for j := at + 1; j < len(order.Blocks); j++ {
 		b := order.Blocks[j]

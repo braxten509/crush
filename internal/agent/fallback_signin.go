@@ -22,23 +22,33 @@ func (c *coordinator) nextAfterSignIn(ctx context.Context, start, cur config.Sel
 	if c.providerKind(cur.Provider) != config.TypeAGYCLI || cfg.Options == nil || cfg.Options.Fallback == nil {
 		return config.FallbackBlock{}, "", false
 	}
-	provider, model := fallback.Chosen(start)
-	order := fallback.Keep(fallback.For(*cfg.Options.Fallback, provider, model), c.providerKind, cur, provider, model)
-	at := fallback.Position(order, c.providerKind, cur)
-	if at < 0 {
+	order := c.fallbackRoute(start, cur, nil)
+	if order.at < 0 {
 		return config.FallbackBlock{}, "", false
 	}
 	from := fallback.Account{Kind: config.TypeAGYCLI, ID: cur.Account}
-	for i, b := range order.Blocks {
-		if i <= at || b.Type != config.FallbackUse || b.KeepModel {
+	// A rejected login can still have quota. Remember it so automatic
+	// rotation cannot bounce back to it after a second rejection.
+	c.markOut(from, cur.Model, fmt.Errorf("authentication required"), c.fallback.clock())
+	indices := order.preferred
+	for i, b := range order.Blocks[:order.saved] {
+		if (order.at < order.saved && i <= order.at) || b.Type != config.FallbackUse || b.KeepModel {
 			continue
 		}
-		to := fallback.BlockAccount(b, c.providerKind)
-		if to == from || fallback.Position(order, c.providerKind, fallback.Model(b)) <= at || !c.fallbackReady(ctx, b, to) {
-			continue
+		indices = append(indices, i)
+	}
+	checks := c.checks(ctx)
+	for _, last := range []bool{false, true} {
+		read := checks.reading(last)
+		for _, i := range indices {
+			b := order.Blocks[i]
+			to := fallback.BlockAccount(b, c.providerKind)
+			if to == from || fallback.Full(read(to, b.Model, b.MoveAtPercent), b.MoveAtPercent) || ctx.Err() != nil {
+				continue
+			}
+			line := fmt.Sprintf("Switched to %s · %s because %s needs to sign in.", accounts.Label(cfg, to.Kind, to.ID), c.modelName(b.Provider, b.Model), accounts.Label(cfg, from.Kind, from.ID))
+			return b, line, true
 		}
-		line := fmt.Sprintf("Switched to %s · %s because %s needs to sign in.", accounts.Label(cfg, to.Kind, to.ID), c.modelName(b.Provider, b.Model), accounts.Label(cfg, from.Kind, from.ID))
-		return b, line, true
 	}
 	return config.FallbackBlock{}, "", false
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -221,14 +222,17 @@ func TestExhaustedChatResumesOnFirstUsableAccount(t *testing.T) {
 	clock := &fakeClock{now: start}
 	c.fallback.now, c.limitRetries.now = clock.Now, clock.Now
 	t.Cleanup(func() { c.limitRetries.drop(sid) })
-	cliagent.StoreAccountLimits(config.TypeClaudeCode, "", []cliagent.Limit{
-		{Name: "5h", Used: 100, ResetsAt: start.Add(5 * time.Minute)},
-		{Name: "Weekly", Used: 100, ResetsAt: start.Add(24 * time.Hour)},
-	}, 0)
 	refill := start.Add(17 * time.Minute)
-	cliagent.StoreAccountLimits(config.TypeClaudeCode, "claude-2", []cliagent.Limit{
-		{Name: "5h", Used: 100, ResetsAt: refill},
-	}, 0)
+	// The fresh meter agrees with the saved reset times, then reports room
+	// after the corresponding window opens.
+	t.Cleanup(cliagent.SetLimitFetchersForTest(map[catwalk.Type]func(context.Context) ([]cliagent.Limit, error){
+		config.TypeClaudeCode: func(ctx context.Context) ([]cliagent.Limit, error) {
+			if cliagent.LimitAccount(ctx) == "claude-2" {
+				return []cliagent.Limit{{Name: "5h", Used: 100, ResetsAt: refill}}, nil
+			}
+			return []cliagent.Limit{{Name: "5h", Used: 100, ResetsAt: start.Add(5 * time.Minute)}, {Name: "Weekly", Used: 100, ResetsAt: start.Add(24 * time.Hour)}}, nil
+		},
+	}))
 	sent := make(chan string, 1)
 	c.fallback.send = func(id string) { sent <- id }
 	require.True(t, c.handleAccountError(t.Context(), sid, fallbackModelOf(blocks[2]), errors.New("usage limit resets in 4h")))
@@ -301,6 +305,18 @@ func TestAnErrorThatIsNotAUsageLimitLeavesTheChat(t *testing.T) {
 	require.Empty(t, chatLines(t, c, sid))
 }
 
+func TestOtherAccountsFirstKeepsModelWithoutAList(t *testing.T) {
+	cur := useBlock(config.TypeClaudeCode, "", "opus")
+	c, sid := fallbackCoordinator(t, []config.FallbackBlock{cur}, nil, nil)
+	c.cfg.Config().Options.Fallback = &config.FallbackOrder{AccountsFirst: true}
+	selected := fallbackModelOf(cur)
+	selected.ReasoningEffort = "high"
+	setChatModel(t, c, sid, selected)
+	require.True(t, c.fallbackOnOut(t.Context(), sid, errOut))
+	selected.Account = "claude-2"
+	require.Equal(t, selected, chatModelOf(t, c, sid))
+}
+
 // Before a chat moves to an account, the account is checked quietly (owner,
 // 2026-10-21): Claude 2's last reading had room, but it is used up now, so
 // the chat goes on to Codex, and its one line names only where it went.
@@ -313,45 +329,48 @@ func TestASwitchSkipsAnAccountWithNoRoomLeft(t *testing.T) {
 	usage := map[string]float64{"claude-code/": 100}
 	c, sid := fallbackCoordinator(t, blocks, usage, nil)
 	usage["claude-code/claude-2"] = 100 // used up since its last reading
+	// Codex refilled while Crush still showed it as full.
+	cliagent.StoreAccountLimits(config.TypeCodexCLI, "", []cliagent.Limit{{Name: "5h", Used: 100}}, 0)
 
 	require.True(t, c.fallbackOnOut(t.Context(), sid, errOut))
 	require.Equal(t, config.SelectedModel{Provider: "codex-cli", Model: "gpt-5.6-sol", ChosenProvider: "claude-code", ChosenModel: "opus"}, chatModelOf(t, c, sid))
 	requireMoveLines(t, chatLines(t, c, sid), "Codex 1")
 }
 
-// When an account's usage can't be read, one hidden request tests it
-// ("try it silently not in the chat"): the chat moves there only if it
-// answers, and nothing about the test shows in the chat.
-func TestASwitchTriesAnAccountWhoseUsageCantBeRead(t *testing.T) {
-	blocks := []config.FallbackBlock{
-		useBlock(config.TypeClaudeCode, "", "opus"),
-		useBlock(config.TypeClaudeCode, "claude-2", "opus"),
-		useBlock(config.TypeCodexCLI, "", "gpt-5.6-sol"),
-	}
-	for _, tc := range []struct {
-		name   string
-		answer error
-		want   config.SelectedModel
-		where  string
-	}{
-		{"it answers", nil, config.SelectedModel{Provider: "claude-code", Model: "opus", Account: "claude-2"}, "Claude 2"},
-		{"it is out too", errors.New("claude: You've hit your limit · resets 11:59pm"), config.SelectedModel{Provider: "codex-cli", Model: "gpt-5.6-sol", ChosenProvider: "claude-code", ChosenModel: "opus"}, "Codex 1"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			usage := map[string]float64{"claude-code/": 100}
-			c, sid := fallbackCoordinator(t, blocks, usage, nil)
-			usage["claude-code/claude-2"] = -1 // its reading fails now
-			var tried []string
-			c.fallback.try = func(_ context.Context, kind catwalk.Type, account, model string) error {
-				tried = append(tried, string(kind)+"/"+account+" "+model)
-				return tc.answer
-			}
-
-			require.True(t, c.fallbackOnOut(t.Context(), sid, errOut))
-			require.Equal(t, []string{"claude-code/claude-2 opus"}, tried)
-			require.Equal(t, tc.want, chatModelOf(t, c, sid))
-			requireMoveLines(t, chatLines(t, c, sid), tc.where)
-		})
+// A meter failure puts an account behind every confirmed destination. If
+// only that account remains, the quiet probe may accept or reject it.
+func TestUnknownFallbackUsageIsTriedLast(t *testing.T) {
+	blocks := []config.FallbackBlock{useBlock(config.TypeClaudeCode, "", "opus"), useBlock(config.TypeCodexCLI, "", "gpt-5.6-sol")}
+	for _, worker := range []bool{false, true} {
+		for _, otherUsed := range []float64{0, 100} {
+			t.Run(fmt.Sprintf("worker=%t/other-used=%g", worker, otherUsed), func(t *testing.T) {
+				usage := map[string]float64{"claude-code/": 100, "codex-cli/": otherUsed}
+				c, sid := fallbackCoordinator(t, blocks, usage, nil)
+				c.cfg.Config().Options.Fallback.AccountsFirst = true
+				usage["claude-code/claude-2"] = -1
+				probes := 0
+				c.fallback.try = func(context.Context, catwalk.Type, string, string) error { probes++; return nil }
+				var got config.SelectedModel
+				if worker {
+					hub := &taskHub{c: c, dir: t.TempDir()}
+					task := &Task{ID: "worker", SessionID: sid, ChildID: sid}
+					start := fallbackModelOf(blocks[0])
+					next, ok := hub.subAgentFallback(t.Context(), task, start, start, errOut)
+					require.True(t, ok)
+					got = next.model.ModelCfg
+				} else {
+					require.True(t, c.fallbackOnOut(t.Context(), sid, errOut))
+					got = chatModelOf(t, c, sid)
+				}
+				if otherUsed == 100 {
+					require.Equal(t, "claude-2", got.Account)
+					require.Equal(t, 1, probes)
+				} else {
+					require.Equal(t, "codex-cli", got.Provider)
+					require.Zero(t, probes)
+				}
+			})
+		}
 	}
 }
 

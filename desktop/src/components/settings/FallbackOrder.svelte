@@ -357,6 +357,11 @@
     <button type="button" class="switch" role="switch" aria-checked={fallback.order.on} aria-label="Use the fallback order" onclick={() => save(blocks, !fallback.order.on)}></button>
   </div>
   <p class="quiet">When a chat's account runs out, it moves down the list of the model it started on: the one you picked, or the one a sub-agent was started on. A model with no list of its own uses Every other model.</p>
+  <div class="row head">
+    <span class="name">Try other accounts first</span>
+    <button type="button" class="switch" role="switch" aria-checked={Boolean(fallback.order.accounts_first)} aria-label="Try other accounts first" onclick={() => saveOrder({ ...fallback.order, accounts_first: !fallback.order.accounts_first })}></button>
+  </div>
+  <p class="quiet">Keep the same model on another account with this provider. This also works without a fallback list.</p>
   {#if fallback.error}<p class="error" role="alert">{fallback.error}</p>{/if}
 
   <div class="lists">

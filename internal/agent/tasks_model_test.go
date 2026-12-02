@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/agent/cliagent"
 	"github.com/charmbracelet/crush/internal/agent/hyper"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
@@ -39,6 +41,13 @@ func TestTaskInheritsCurrentProviderAccount(t *testing.T) {
 	require.Equal(t, "claude-2", chatModelOf(t, c, task.ChildID).Account, "the worker's chat keeps the worker's model")
 	require.Equal(t, "claude-2", h.taskAccount(parent.ID, provider, ""))
 	cur := config.SelectedModel{Provider: provider.ID, Model: "opus"}
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	dir := config.AccountDir("claude-2")
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte("{}"), 0600))
+	t.Cleanup(cliagent.SetLimitFetchersForTest(map[catwalk.Type]func(context.Context) ([]cliagent.Limit, error){
+		config.TypeClaudeCode: func(context.Context) ([]cliagent.Limit, error) { return []cliagent.Limit{{Name: "5h", Used: 10}}, nil },
+	}))
 	next, ok := h.subAgentFallback(t.Context(), task, cur, cur, errOut)
 	require.True(t, ok, "a worker hitting its old account's limit follows the parent's new account")
 	require.Equal(t, "claude-2", next.model.ModelCfg.Account)

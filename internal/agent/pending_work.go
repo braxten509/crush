@@ -266,37 +266,27 @@ func (c *coordinator) waitSender(w savedWait) func() {
 // for, deciding again first when that account still has no room.
 func (c *coordinator) continueFallbackWait(w savedWait) {
 	ctx := context.Background()
-	if order, at, block, ok := c.waitBlock(w); ok {
-		c.waitForRoom(ctx, w.SessionID, order, at, block)
+	cur, ok := c.chatSelection(ctx, w.SessionID)
+	if !ok {
 		return
 	}
-	// The order changed since: continue on the model it waited for, or
-	// where the chat is if that is gone too.
+	route := c.fallbackRoute(cur, cur, nil)
 	if w.Provider != "" {
-		m := config.SelectedModel{Provider: w.Provider, Model: w.Model, Account: w.Account}
-		if err := c.switchModel(ctx, w.SessionID, m); err != nil {
-			slog.Warn("The fallback order could not switch the model a wait named", "error", err)
+		b := config.FallbackBlock{Type: config.FallbackUse, Provider: w.Provider, Model: w.Model, Account: w.Account}
+		for _, saved := range route.Blocks {
+			if saved.Type == b.Type && saved.Provider == b.Provider && saved.Model == b.Model && saved.Account == b.Account {
+				b = saved
+				break
+			}
 		}
+		if route.at < 0 {
+			route.at = len(route.Blocks)
+			route.Blocks = append(slices.Clip(route.Blocks), modelBlock(cur))
+		}
+		c.waitForRoom(ctx, w.SessionID, route, b)
+		return
 	}
 	c.sendContinue(w.SessionID)
-}
-
-// waitBlock finds the block a saved wait named in the chat's own order.
-func (c *coordinator) waitBlock(w savedWait) (config.FallbackOrder, int, config.FallbackBlock, bool) {
-	cur, ok := c.chatSelection(context.Background(), w.SessionID)
-	if !ok {
-		return config.FallbackOrder{}, 0, config.FallbackBlock{}, false
-	}
-	order, ok := c.fallbackOrder(cur)
-	if !ok {
-		return config.FallbackOrder{}, 0, config.FallbackBlock{}, false
-	}
-	for i, b := range order.Blocks {
-		if b.Type == config.FallbackUse && b.Provider == w.Provider && b.Model == w.Model && b.Account == w.Account {
-			return order, i, b, true
-		}
-	}
-	return config.FallbackOrder{}, 0, config.FallbackBlock{}, false
 }
 
 // saveFallbackMemory saves the accounts the order counted as out and the

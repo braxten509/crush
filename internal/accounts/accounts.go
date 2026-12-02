@@ -368,6 +368,20 @@ func Every(cfg *config.Config) []Shown {
 	return all
 }
 
+// OrderedIDs lists one tool's accounts in Settings order, including its own
+// login, without reading names or credentials.
+func OrderedIDs(cfg *config.Config, kind catwalk.Type) []string {
+	list := []Shown{{Kind: kind}}
+	for _, a := range cfg.Accounts(kind) {
+		list = append(list, Shown{Kind: kind, ID: a.ID})
+	}
+	ids := make([]string, len(list))
+	for i, a := range inOrder(cfg, kind, list) {
+		ids[i] = a.ID
+	}
+	return ids
+}
+
 // inOrder puts one tool's accounts in the order the user set in Settings
 // (options.account_order); accounts the order does not name keep their
 // usual place after the named ones.

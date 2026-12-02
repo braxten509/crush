@@ -25,6 +25,7 @@ function take(settings) {
   const order = settings.order ?? {};
   fallback.order = {
     on: Boolean(order.on),
+    accounts_first: Boolean(order.accounts_first),
     blocks: Array.isArray(order.blocks) ? order.blocks : [],
     lists: (Array.isArray(order.lists) ? order.lists : []).map((l) => ({ ...l, blocks: Array.isArray(l?.blocks) ? l.blocks : [] })),
   };

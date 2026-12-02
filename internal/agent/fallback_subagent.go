@@ -46,39 +46,30 @@ func (h *taskHub) subAgentFallback(ctx context.Context, t *Task, start, cur conf
 	if !isUsageLimit(err) {
 		return subAgentNext{}, false
 	}
-	// A parent that already moved accounts has made this decision for its
-	// same-provider workers too. Keep the worker's own model and effort.
+	var parent *string
 	if provider, ok := c.cfg.Config().Providers.Get(cur.Provider); ok {
 		account := h.taskAccount(t.SessionID, provider, cur.Account)
 		if account != cur.Account {
-			return h.subAgentOn(ctx, t, config.FallbackBlock{
-				Provider: cur.Provider, Model: cur.Model, Account: account, Effort: cur.ReasoningEffort,
-			}, fmt.Sprintf("Following the parent's account: %s.", accounts.Label(c.cfg.Config(), provider.Type, account)))
+			parent = &account
 		}
 	}
+	order := c.fallbackRoute(start, cur, parent)
+	if order.at < 0 {
+		return subAgentNext{}, false
+	}
 	cfg := c.cfg.Config()
-	if cfg.Options == nil || cfg.Options.Fallback == nil || !cfg.Options.Fallback.On {
-		return subAgentNext{}, false
-	}
-	order := fallback.Keep(fallback.For(*cfg.Options.Fallback, start.Provider, start.Model), c.providerKind, cur, start.Provider, start.Model)
-	at := fallback.Position(order, c.providerKind, cur)
-	if at < 0 {
-		return subAgentNext{}, false
-	}
-	from := fallback.BlockAccount(order.Blocks[at], c.providerKind)
-	now := c.fallback.clock()
-	c.markOut(from, cur.Model, err, now)
-	skip, noRefill := map[fallback.Account]bool{}, map[fallback.Account]bool{}
-	for range len(order.Blocks) + 2 {
-		act := fallback.OnOut(order, c.providerKind, at, c.fallbackReadings(now, skip), now, noRefill)
+	from := fallback.Account{Kind: c.providerKind(cur.Provider), ID: cur.Account}
+	c.markOut(from, cur.Model, err, c.fallback.clock())
+	noRefill := map[fallback.Account]bool{}
+	for ctx.Err() == nil {
+		act := c.decide(ctx, order, nil, noRefill)
+		if ctx.Err() != nil {
+			return subAgentNext{}, false
+		}
 		switch act.Kind {
 		case fallback.Switch:
 			b := order.Blocks[act.Block]
 			to := fallback.BlockAccount(b, c.providerKind)
-			if !c.fallbackReady(ctx, b, to) {
-				skip[to] = true
-				continue
-			}
 			return h.subAgentOn(ctx, t, b, fmt.Sprintf("Switched to %s · %s: %s ran out.", accounts.Label(cfg, to.Kind, to.ID), c.modelName(b.Provider, b.Model), accounts.Label(cfg, from.Kind, from.ID)))
 		case fallback.Refill:
 			outcome, rerr := cliagent.ConsumeRefill(ctx, act.Account.ID)
@@ -87,6 +78,11 @@ func (h *taskHub) subAgentFallback(ctx context.Context, t *Task, start, cur conf
 				continue
 			}
 			c.refilled(act.Account)
+			noRefill[act.Account] = true
+			checked := order.first(order.Blocks[act.Block])
+			if next := c.decide(ctx, checked, nil, noRefill); ctx.Err() != nil || next.Kind != fallback.Switch || next.Block != checked.preferred[0] {
+				continue
+			}
 			return h.subAgentOn(ctx, t, order.Blocks[act.Block], fmt.Sprintf("Used a free refill on %s.", accounts.Label(cfg, act.Account.Kind, act.Account.ID)))
 		case fallback.Wait:
 			b := order.Blocks[act.Block]
@@ -99,7 +95,8 @@ func (h *taskHub) subAgentFallback(ctx context.Context, t *Task, start, cur conf
 				return subAgentNext{}, false
 			case <-timer.C:
 			}
-			return h.subAgentOn(ctx, t, b, "")
+			order = order.first(b)
+			continue
 		}
 		return subAgentNext{}, false
 	}

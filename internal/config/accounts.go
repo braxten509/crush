@@ -69,7 +69,8 @@ type FallbackBlock struct {
 
 // FallbackOrder is the order chats move through when an account runs out.
 type FallbackOrder struct {
-	On bool `json:"on"`
+	On            bool `json:"on"`
+	AccountsFirst bool `json:"accounts_first,omitempty"`
 	// Blocks is the order of chats whose model has no list of its own.
 	Blocks []FallbackBlock `json:"blocks,omitempty"`
 	// Lists are the orders of chats that started on one model, effort

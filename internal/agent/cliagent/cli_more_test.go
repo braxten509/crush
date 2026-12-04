@@ -359,6 +359,84 @@ cat >/dev/null
 	require.EqualValues(t, 15, usage.InputTokens, "both prompts' usage counts")
 }
 
+// A message sent while AGY only waits (on one of its own helpers, say) is
+// read by AGY's very next step, so it shows before that step's text instead
+// of one step later, after the answer to it.
+func TestAGYSteersWhileWaiting(t *testing.T) {
+	quiet := agyWritingQuiet
+	agyWritingQuiet = 100 * time.Millisecond
+	t.Cleanup(func() { agyWritingQuiet = quiet })
+	dir := t.TempDir()
+	script := `#!/bin/sh
+read -r _
+echo '{"jsonrpc":"2.0","id":"1","result":{"protocolVersion":1}}'
+read -r _
+echo '{"jsonrpc":"2.0","id":"2","result":{"sessionId":"conv1"}}'
+read -r _
+echo '{"jsonrpc":"2.0","id":"set-model","result":{}}'
+read -r _
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Waiting for my helper."}}}}'
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"usage_update","used":20,"size":1048576}}}'
+read -r steer
+case "$steer" in *'"id":"steer-1"'*PINEAPPLE*) ;; *) exit 8;; esac
+cat <<'EOF'
+{"jsonrpc":"2.0","id":"3","result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":1}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Got it."}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"usage_update","used":30,"size":1048576}}}
+{"jsonrpc":"2.0","id":"steer-1","result":{"stopReason":"end_turn","usage":{"inputTokens":5,"outputTokens":2}}}
+EOF
+cat >/dev/null
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "agy"), []byte(script), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOME", t.TempDir()) // skip the real ~/.local/bin/agy
+	m := &Model{Kind: config.TypeAGYCLI, ID: "m", Dir: t.TempDir()}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var mu sync.Mutex
+	var order []Event
+	var last time.Time
+	given := false
+	err := m.Run(ctx, Turn{
+		Prompt: "hi",
+		Emit: func(e Event) error {
+			mu.Lock()
+			defer mu.Unlock()
+			order = append(order, e)
+			last = time.Now()
+			return nil
+		},
+		// The message goes in once AGY has said it waits and gone quiet.
+		Steer: func() string {
+			mu.Lock()
+			defer mu.Unlock()
+			said := slices.ContainsFunc(order, func(e Event) bool { return e.Type == EventText })
+			if given || !said || time.Since(last) < 3*agyWritingQuiet {
+				return ""
+			}
+			given = true
+			return "PINEAPPLE"
+		},
+	})
+	require.NoError(t, err)
+	var texts []int
+	var confirmed []string
+	shown := -1
+	for i, e := range order {
+		switch e.Type {
+		case EventText:
+			texts = append(texts, i)
+		case EventUserMessage:
+			confirmed = append(confirmed, e.Text)
+			shown = i
+		}
+	}
+	require.Equal(t, []string{"PINEAPPLE"}, confirmed)
+	require.Len(t, texts, 2)
+	require.Greater(t, shown, texts[0], "shown after the text AGY waited on")
+	require.Less(t, shown, texts[1], "shown before the step that answered it")
+}
+
 func TestClaudeSettingsReachTheCLI(t *testing.T) {
 	dir := t.TempDir()
 	arguments := filepath.Join(dir, "arguments")

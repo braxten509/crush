@@ -279,6 +279,7 @@ func (c *coordinator) runTurn(ctx context.Context, accept *AcceptedRun, report *
 		nextCall.model = model
 		injectOpenrouterSessionID(nextCall.ProviderOptions, sessionID)
 		nextCall.SessionID = sessionID
+		nextCall.SubmissionID = message.SubmissionID(ctx)
 		nextCall.RunID = runID
 		nextCall.Channel = channel
 		nextCall.Prompt = limitRetryPrompt

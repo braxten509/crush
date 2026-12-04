@@ -444,6 +444,33 @@ func (c *coordinator) nonInteractiveFallback(ctx context.Context, sessionID stri
 	return false
 }
 
+// queuedNonInteractiveFallback runs the synchronous non-interactive fallback
+// path for a queued non-interactive turn drained outside coordinator.runTurn,
+// returning refreshed model settings for the retry call when a switch succeeds.
+func (c *coordinator) queuedNonInteractiveFallback(ctx context.Context, sessionID string, start, cur config.SelectedModel, err error) (SessionAgentCall, bool) {
+	if !c.nonInteractiveFallback(ctx, sessionID, start, cur, err) {
+		return SessionAgentCall{}, false
+	}
+	agent, agentName := c.activeAgent()
+	if uerr := c.updateAgentModels(ctx, agent, agentName); uerr != nil {
+		slog.Warn("Could not update models after queued non-interactive fallback", "error", uerr)
+		return SessionAgentCall{}, false
+	}
+	nextModel, merr := agent.ChatModel(ctx, sessionID)
+	if merr != nil {
+		slog.Warn("Could not read model after queued non-interactive fallback", "error", merr)
+		return SessionAgentCall{}, false
+	}
+	nextCall, serr := c.turnModelSettings(ctx, nextModel)
+	if serr != nil {
+		slog.Warn("Could not build model settings after queued non-interactive fallback", "error", serr)
+		return SessionAgentCall{}, false
+	}
+	nextCall.model = nextModel
+	injectOpenrouterSessionID(nextCall.ProviderOptions, sessionID)
+	return nextCall, true
+}
+
 // allowNonInteractiveWait reports whether the user's saved fallback order has an
 // explicit wait block for to that permits waiting for wait. Without one, a
 // non-interactive `crush run` fails fast on the usage limit instead of sleeping

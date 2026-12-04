@@ -128,6 +128,8 @@ type SessionAgentCall struct {
 	// the active turn that drains it started outside that session owner.
 	sessionRun              *sessionRun
 	queuedSessionRunRelease func(error)
+	fallbackMoves           int
+	fallbackStartModel      config.SelectedModel
 	// model is the chat's model the call's settings were built from, so
 	// the turn runs on exactly it; unset, the turn looks the chat's up.
 	model Model
@@ -237,7 +239,8 @@ type activeCancel struct {
 }
 
 type sessionAgent struct {
-	handleQueuedAccountError func(context.Context, string, config.SelectedModel, error) bool
+	handleQueuedAccountError           func(context.Context, string, config.SelectedModel, error) bool
+	handleQueuedNonInteractiveFallback func(context.Context, string, config.SelectedModel, config.SelectedModel, error) (SessionAgentCall, bool)
 	// steady keeps each API chat's system prompt steady (steady_prompt.go).
 	steady steadyPrompts
 
@@ -315,7 +318,8 @@ func (c *chatModelCache) dropStaleLocked() {
 }
 
 type SessionAgentOptions struct {
-	handleQueuedAccountError func(context.Context, string, config.SelectedModel, error) bool
+	handleQueuedAccountError           func(context.Context, string, config.SelectedModel, error) bool
+	handleQueuedNonInteractiveFallback func(context.Context, string, config.SelectedModel, config.SelectedModel, error) (SessionAgentCall, bool)
 	// Model is the one model of an agent made for one model (ModelFor nil).
 	Model Model
 	// HelperModel writes titles and branch summaries.
@@ -357,7 +361,8 @@ func NewSessionAgent(
 	opts SessionAgentOptions,
 ) SessionAgent {
 	a := &sessionAgent{
-		handleQueuedAccountError: opts.handleQueuedAccountError,
+		handleQueuedAccountError:           opts.handleQueuedAccountError,
+		handleQueuedNonInteractiveFallback: opts.handleQueuedNonInteractiveFallback,
 
 		model:                csync.NewValue(opts.Model),
 		helperModel:          csync.NewValue(opts.HelperModel),
@@ -474,6 +479,26 @@ func releaseQueuedCall(call SessionAgentCall, err error) {
 	}
 	if call.queuedSessionRunRelease != nil {
 		call.queuedSessionRunRelease(err)
+	}
+}
+
+// releaseConsumedCall releases queued headless reservations folded into a turn.
+// When owner is non-nil (a turn whose caller owns that sessionRun and will
+// release it with the final outcome after any fallback retries), consumed calls
+// sharing owner release their count without stamping a transient error onto it.
+func releaseConsumedCall(call SessionAgentCall, owner *sessionRun, err error) {
+	if len(call.batch) > 0 {
+		for _, original := range call.batch {
+			releaseConsumedCall(original, owner, err)
+		}
+		return
+	}
+	if call.queuedSessionRunRelease != nil {
+		if owner != nil && call.sessionRun == owner {
+			call.queuedSessionRunRelease(nil)
+		} else {
+			call.queuedSessionRunRelease(err)
+		}
 	}
 }
 

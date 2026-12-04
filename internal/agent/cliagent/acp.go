@@ -135,12 +135,16 @@ type acpRun struct {
 	contextLimit int64
 	// AGY takes a session/prompt at any time and folds it into the turn at
 	// the model's next step, answering the prompt it ends with no usage at
-	// once. The message is shown at the next step boundary after that.
+	// once. The message is shown at the next step boundary after that, or
+	// at once when AGY was only waiting (see [acpRun.agyWaiting]).
 	// usage adds up the answers to AGY's prompts: each covers only its own
 	// part of the turn.
 	usage      fantasy.Usage
 	firstDone  bool // AGY answered the current main prompt
 	agyRetried bool
+	// lastUpdate is when the agent last sent a session/update, under
+	// handleMu.
+	lastUpdate time.Time
 	// warnRaw and warnMsg hold an AGY turn warning chunk until a
 	// later update proves the turn kept going, or the prompt ends on it.
 	warnRaw  string
@@ -539,8 +543,10 @@ func (r *acpRun) agyPromptAnswered() (done bool, err error) {
 	r.stopSteer()
 	if r.openSteers() > 0 {
 		// The prompt was ended by a message AGY took in; that message runs
-		// on in the same turn and is shown at its next step.
-		r.boundary = false
+		// on in the same turn. Taken in during a step or a tool, it is shown
+		// at the step after that; taken in while AGY was only waiting (on
+		// one of its own helpers, say), AGY's very next step answers it.
+		r.boundary = r.agyWaiting()
 		r.stopSteer = r.pollSteer()
 		return false, nil
 	}
@@ -683,6 +689,7 @@ func (r *acpRun) handleUpdate(msg rpcMessage) error {
 		Update acpUpdate `json:"update"`
 	}
 	_ = json.Unmarshal(msg.Params, &params)
+	r.lastUpdate = time.Now()
 	if r.name == "agy" && params.Update.SessionUpdate == "agent_message_chunk" {
 		if text := acpText(params.Update.Content); text != "" {
 			if warning, ok := agyTurnWarning(text); ok {
@@ -1048,6 +1055,15 @@ func acpBlocksLaws(call acpUpdate, parts []acpContent, dir string) bool {
 // it is whole, so a long edit is silence until then. Its text comes in
 // quick chunks, and the chat says "Responding" for 5 s after the last one.
 var agyWritingQuiet = 5 * time.Second
+
+// agyWaiting reports whether AGY was only waiting, not working: none of its
+// tools runs and it has sent nothing for [agyWritingQuiet]. Then the model
+// step a message starts is the next one Crush sees. A long edit being
+// written looks the same, so its message may show one step early. Call it
+// with handleMu held.
+func (r *acpRun) agyWaiting() bool {
+	return !r.toolRunning.Load() && !r.lastUpdate.IsZero() && time.Since(r.lastUpdate) >= agyWritingQuiet
+}
 
 // noteQuiet starts the writing timer after AGY's text and stops it once
 // the model visibly moves on. Other updates leave it as it is. Call it

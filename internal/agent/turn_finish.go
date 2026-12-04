@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/exp/charmtone"
 
 	"github.com/charmbracelet/crush/internal/agent/providers"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/stringext"
 )
@@ -306,6 +307,51 @@ func (t *turn) queueContinuation() {
 	t.call.report.handOn()
 	existing = append(existing, t.call)
 	a.messageQueue.Set(t.call.SessionID, existing)
+	queueMu.Unlock()
+}
+
+// queueFallbackContinuation queues an in-place non-interactive retry after a
+// queued turn switched accounts or models via fallback, carrying its originals
+// and headless lifetime reservations forward without emitting the transient
+// limit failure.
+func (t *turn) queueFallbackContinuation(settings SessionAgentCall, start config.SelectedModel) {
+	a := t.a
+	queueMu := a.sessionMu(t.call.SessionID)
+	queueMu.Lock()
+	existing, ok := a.messageQueue.Get(t.call.SessionID)
+	if !ok {
+		existing = []SessionAgentCall{}
+	}
+	next := t.call
+	next.model = settings.model
+	next.ProviderOptions = settings.ProviderOptions
+	next.MaxOutputTokens = settings.MaxOutputTokens
+	next.Temperature = settings.Temperature
+	next.TopP = settings.TopP
+	next.TopK = settings.TopK
+	next.FrequencyPenalty = settings.FrequencyPenalty
+	next.PresencePenalty = settings.PresencePenalty
+	next.OnAuthRefresh = settings.OnAuthRefresh
+	next.Prompt = limitRetryPrompt
+	next.Attachments = nil
+	next.NotRecallable = true
+	next.userMessagesCreated = false
+	next.Report = nil
+	next.onQueuedInput = nil
+	next.batchReservation = nil
+	next.fallbackMoves++
+	next.fallbackStartModel = start
+	if len(t.consumedCalls) > 0 {
+		next.batch = slices.Concat(next.originalCalls(), t.consumedCalls)
+		next.sessionRun = sharedBatchOwner(next.batch)
+		next.queuedSessionRunRelease = nil
+		next.OnComplete = nil
+		t.consumedCalls = nil
+	}
+	t.skipRunComplete = true
+	t.queuedAgain = true
+	t.call.report.handOn()
+	a.messageQueue.Set(t.call.SessionID, append([]SessionAgentCall{next}, existing...))
 	queueMu.Unlock()
 }
 

@@ -153,9 +153,22 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	t.call.onQueuedInput = func(calls []SessionAgentCall) { t.consumedCalls = append(t.consumedCalls, calls...) }
 	defer t.publishOutcome(&retErr)
 	result, err := t.run()
-	if err != nil && call.batchReservation != nil && !call.NonInteractive && !a.isSubAgent && a.handleQueuedAccountError != nil {
-		if a.handleQueuedAccountError(ctx, call.SessionID, t.chatModel.ModelCfg, err) {
-			err = recoveredAccountError{err}
+	if err != nil && call.batchReservation != nil && !a.isSubAgent {
+		if call.NonInteractive {
+			if call.fallbackMoves < nonInteractiveFallbackMoves && ctx.Err() == nil && a.handleQueuedNonInteractiveFallback != nil {
+				start := call.fallbackStartModel
+				if start.Provider == "" || start.Model == "" {
+					start = t.chatModel.ModelCfg
+				}
+				if nextSettings, ok := a.handleQueuedNonInteractiveFallback(ctx, call.SessionID, start, t.chatModel.ModelCfg, err); ok {
+					t.queueFallbackContinuation(nextSettings, start)
+					return nil, nil
+				}
+			}
+		} else if a.handleQueuedAccountError != nil {
+			if a.handleQueuedAccountError(ctx, call.SessionID, t.chatModel.ModelCfg, err) {
+				err = recoveredAccountError{err}
+			}
 		}
 	}
 	return result, err
@@ -481,12 +494,16 @@ func (t *turn) publishOutcome(retErr *error) {
 	// the authoritative terminal event so a momentarily-full
 	// subscriber channel can't silently drop it and hang
 	// non-interactive clients waiting on RunComplete.
+	var retryOwner *sessionRun
+	if t.call.batchReservation == nil {
+		retryOwner = t.call.sessionRun
+	}
 	a.publishRunComplete(t.ctx, t.call, complete)
 	for _, original := range t.consumedCalls {
 		outcome := complete
 		outcome.RunID = original.RunID
 		a.publishRunComplete(context.Background(), original, outcome)
-		releaseQueuedCall(original, *retErr)
+		releaseConsumedCall(original, retryOwner, *retErr)
 	}
 	if t.notifyOnSuccess && flushErr == nil && complete.Error == "" && !complete.Cancelled {
 		a.notifySessionFinished(t.call, t.currentSession, t.currentAssistant, t.ac)

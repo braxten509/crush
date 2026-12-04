@@ -17,6 +17,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/agent/cliagent"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/diff"
 	"github.com/charmbracelet/crush/internal/filechange"
@@ -593,6 +594,13 @@ func (s *cliSteps) handleToolCall(e cliagent.Event) error {
 	}
 	if started && s.onToolInterrupt != nil && s.onToolInterrupt() {
 		return context.Canceled
+	}
+	if s.m != nil && s.m.Kind == config.TypeAGYCLI && (e.Name == "Run ask_question" || e.Name == "ask_question") &&
+		s.a != nil && s.a.tasks != nil && !s.a.isSubAgent && !s.call.NonInteractive {
+		if err := s.a.tasks.askAGY(s.sessionID, e.Input); err != nil {
+			// AGY also prints the choices in chat when its own form has no client.
+			slog.Warn("Could not open AGY questions in Crush", "session_id", s.sessionID, "error", err)
+		}
 	}
 	return nil
 }

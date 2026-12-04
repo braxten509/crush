@@ -120,7 +120,7 @@ func (f *fallbackChecks) read(a fallback.Account, model string, moveAt float64) 
 	err, ok := f.results[a]
 	if !ok {
 		switch {
-		case a.Kind == "", config.HasAccounts(a.Kind) && !accounts.SignedIn(a.Kind, a.ID):
+		case a.Kind == "", a.Kind != config.TypeAGYCLI && config.HasAccounts(a.Kind) && !accounts.SignedIn(a.Kind, a.ID):
 			err = errSignedOut
 		case (a.Kind == config.TypeOpenCodeCLI || a.Kind == config.TypeOpenCodeZenCLI) && !cliagent.SignedIn(a.Kind):
 			err = errSignedOut
@@ -132,13 +132,38 @@ func (f *fallbackChecks) read(a fallback.Account, model string, moveAt float64) 
 		f.results[a] = err
 	}
 	r := f.c.fallbackReadings(f.c.fallback.clock(), nil)(a, model, moveAt)
-	if err == errSignedOut || f.ctx.Err() != nil {
+	if errors.Is(err, cliagent.ErrAGYSignedOut) || err == errSignedOut || f.ctx.Err() != nil {
 		return fallback.Reading{Known: true, Used: 100}, err
+	}
+	if a.Kind == config.TypeAGYCLI && (err != nil || !r.Known) {
+		// A model probe can confirm that a turn works, but cannot measure
+		// a user-defined usage threshold. Keep actual refusals in force.
+		if (moveAt > 0 && moveAt < 100) || f.activeRefusal(a, model) {
+			r.Known, r.Used = true, 100
+		} else {
+			r.Known = false
+		}
+		return r, err
 	}
 	if err != nil && !fallback.Full(r, moveAt) {
 		r.Known = false
 	}
 	return r, err
+}
+
+// activeRefusal checks the failures of real turns independently of cached
+// usage numbers, which may be stale after a failed AGY refresh.
+func (f *fallbackChecks) activeRefusal(a fallback.Account, model string) bool {
+	now := f.c.fallback.clock()
+	f.c.fallback.mu.Lock()
+	defer f.c.fallback.mu.Unlock()
+	for key, mark := range f.c.fallback.out {
+		if key.acct == a && now.Before(mark.until) &&
+			(key.model == "" || cliagent.SameLimitModel(a.Kind, a.ID, key.model, model)) {
+			return true
+		}
+	}
+	return false
 }
 
 // Unknown accounts enter only the last pass. For CLIs with a working
@@ -153,7 +178,11 @@ func (f *fallbackChecks) reading(allowUnknown bool) fallback.Readings {
 			key := outKey{acct: a, model: model}
 			ready, probed := f.probes[key]
 			if !probed {
-				ready = err == nil || errors.Is(err, cliagent.ErrNoUsageSource) || f.c.tryFallback(f.ctx, a, model)
+				if a.Kind == config.TypeAGYCLI {
+					ready = f.c.tryFallback(f.ctx, a, model)
+				} else {
+					ready = err == nil || errors.Is(err, cliagent.ErrNoUsageSource) || f.c.tryFallback(f.ctx, a, model)
+				}
 				f.probes[key] = ready
 			}
 			if ready {

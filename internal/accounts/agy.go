@@ -94,18 +94,28 @@ func agyKeyringID(dir string) (string, error) {
 }
 
 func agySignedIn(id string) bool {
+	signedIn, _ := AGYLoginStatus(context.Background(), id)
+	return signedIn
+}
+
+// AGYLoginStatus distinguishes a missing login from a keyring that could
+// not answer. Only a successful search can establish that a login is absent.
+func AGYLoginStatus(ctx context.Context, id string) (bool, error) {
 	if testing.Testing() {
-		return false
+		return false, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
 	defer cancel()
 	ring, err := openAGYKeyring(ctx, config.AccountDir(id))
 	if err != nil {
-		return false
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
 	}
 	defer ring.host.Close()
 	items, err := ring.search(ctx)
-	return err == nil && len(items) > 0
+	return len(items) > 0, err
 }
 
 func removeAGYLogin(dir string) error {

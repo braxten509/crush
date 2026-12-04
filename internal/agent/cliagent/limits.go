@@ -49,6 +49,9 @@ func (l Limit) Left() float64 {
 const limitRefresh = 3 * time.Minute
 
 var (
+	// ErrAGYSignedOut means the keyring confirmed this AGY login is missing.
+	ErrAGYSignedOut = errors.New("AGY account is signed out")
+
 	// ErrNoUsageSource is a refresh's error for a CLI that reports no usage.
 	ErrNoUsageSource = errors.New("This CLI does not report usage limits") //nolint:staticcheck
 	// errRefreshPending is a forced refresh's error while another runs.
@@ -217,16 +220,18 @@ func ForgetAccountLimits(kind catwalk.Type, account string) {
 	limitsChanged(k)
 }
 
-// hasLimitCredential reports whether k currently has a stored login or API
+// limitCredential reports whether k currently has a stored login or API
 // key on this machine, so signed-out tools do not reload stale saved limits.
-func hasLimitCredential(k limitKey) bool {
+func limitCredential(ctx context.Context, k limitKey) (bool, error) {
 	switch k.kind {
-	case config.TypeClaudeCode, config.TypeCodexCLI, config.TypeGrokCLI, config.TypeAGYCLI:
-		return accounts.SignedIn(k.kind, k.account)
+	case config.TypeAGYCLI:
+		return accounts.AGYLoginStatus(ctx, k.account)
+	case config.TypeClaudeCode, config.TypeCodexCLI, config.TypeGrokCLI:
+		return accounts.SignedIn(k.kind, k.account), nil
 	case config.TypeOpenCodeCLI:
-		return SignedIn(config.TypeOpenCodeCLI)
+		return SignedIn(config.TypeOpenCodeCLI), nil
 	default:
-		return true
+		return true, nil
 	}
 }
 
@@ -635,9 +640,18 @@ func ReadAccountLimitsNow(ctx context.Context, kind catwalk.Type, account string
 }
 
 func refreshLimits(ctx context.Context, k limitKey, force bool) (bool, error) {
-	if !LimitFetchersReplaced() && !hasLimitCredential(k) {
-		ForgetAccountLimits(k.kind, k.account)
-		return false, nil
+	if !LimitFetchersReplaced() {
+		signedIn, err := limitCredential(ctx, k)
+		if err != nil {
+			return false, err
+		}
+		if !signedIn {
+			ForgetAccountLimits(k.kind, k.account)
+			if k.kind == config.TypeAGYCLI {
+				return false, ErrAGYSignedOut
+			}
+			return false, nil
+		}
 	}
 	// The newest amounts any engine saved show while the read is on its
 	// way, and stay if it is refused; a fresh one makes the read not due.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -26,11 +27,13 @@ var tryTimeout = 90 * time.Second
 // it when an account's usage can't be read (owner, 2026-10-21: "try it
 // silently not in the chat"). nil means the account answered; an error
 // carries the tool's own words, so a usage limit reads as one. Tools other
-// than Claude Code and Codex are not tried and report nil.
+// than Claude Code, Codex and AGY are not tried and report nil.
 func TryAccount(ctx context.Context, kind catwalk.Type, account, model string) error {
 	var name string
 	var args []string
 	switch kind {
+	case config.TypeAGYCLI:
+		return tryAGYAccount(ctx, account, model)
 	case config.TypeClaudeCode:
 		name = "claude"
 		args = []string{"-p", "--output-format", "json", "--no-session-persistence", "--setting-sources", "project",
@@ -76,6 +79,33 @@ func TryAccount(ctx context.Context, kind catwalk.Type, account, model string) e
 			return fmt.Errorf("%s did not answer within %s", name, tryTimeout)
 		}
 		return fmt.Errorf("%s: %s", name, lastLines(strings.TrimSpace(string(out)), 5))
+	}
+	return nil
+}
+
+// tryAGYAccount uses the requested account and exact model, with the same
+// tool-free ACP turn as a summary. AGY can end a turn without an answer.
+func tryAGYAccount(ctx context.Context, account, model string) error {
+	ctx, cancel := context.WithTimeout(ctx, tryTimeout)
+	defer cancel()
+	dir, err := os.MkdirTemp("", "crush-try-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	m := Model{Kind: config.TypeAGYCLI, Account: account, ID: model, Dir: dir}
+	var reply strings.Builder
+	err = runAGY(ctx, &m, Turn{Prompt: tryPrompt, NoTools: true, Emit: func(e Event) error {
+		if e.Type == EventText {
+			reply.WriteString(e.Text)
+		}
+		return nil
+	}})
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(strings.TrimSpace(reply.String()), "OK") {
+		return errors.New("AGY did not confirm the model was ready")
 	}
 	return nil
 }

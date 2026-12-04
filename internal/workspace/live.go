@@ -43,6 +43,7 @@ func taskFromHelper(h proto.Helper) agent.Task {
 		Delivered: h.Delivered,
 		StartedBy: h.StartedBy,
 		API:       h.API,
+		Builtin:   h.Builtin,
 	}
 }
 

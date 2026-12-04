@@ -203,6 +203,7 @@ func liveErrors() []apiError {
 	}
 	return []apiError{
 		{Match: is(backend.ErrHelperNotFound), Status: http.StatusNotFound, Code: "helper_not_found"},
+		{Match: is(agent.ErrBuiltinHelper), Status: http.StatusConflict, Code: "builtin_helper"},
 		{Match: is(backend.ErrJobNotFound), Status: http.StatusNotFound, Code: "job_not_found"},
 		{Match: is(backend.ErrBadEnvName), Status: http.StatusBadRequest, Code: "bad_request"},
 		{Match: is(backend.ErrMemoryLimitInvalid), Status: http.StatusBadRequest, Code: "bad_request"},

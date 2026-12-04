@@ -378,13 +378,16 @@ export function toolActivity(name) {
 // -- Live status words --
 
 const RETRY = { rate_limited: "Rate limited — waiting to retry", retrying: "Waiting to retry" };
+// What an agent CLI's silence means, when Crush can tell (cliagent.ActivityWriting,
+// cliagent.ActivityWaitingHelper).
+const QUIET = { writing: "Writing command", waiting_subagent: "Waiting for subagent" };
 const RESPONDING_MS = 5000;
 
 // activityStatus (assistant_render.go:176-196) for a step that is spinning.
 export function activityStatus(m, now, compactingEarlier = false) {
   if (m.is_summary_message || compacting(m) || compactingEarlier) return "Compacting conversation";
   if (RETRY[m.activity]) return RETRY[m.activity];
-  if (m.activity === "writing") return "Writing command";
+  if (QUIET[m.activity]) return QUIET[m.activity];
   if (m.activity === "thinking" || isThinking(m)) return "Thinking";
   if (m.activity === "responding" && now - (m.activity_at ?? 0) * 1000 < RESPONDING_MS) return "Responding";
   return "Waiting for the model";
@@ -794,7 +797,7 @@ export function buildTimeline(input, state = createTimelineState()) {
         const m = tail.m;
         if (compacting(m)) words = "Compacting conversation";
         else if (reasonOf(m) === "canceled") words = "";
-        else if (!finished(m) && toolCallsOf(m).length === 0) words = RETRY[m.activity] ?? (m.activity === "writing" ? "Writing command" : "Thinking");
+        else if (!finished(m) && toolCallsOf(m).length === 0) words = RETRY[m.activity] ?? QUIET[m.activity] ?? "Thinking";
         else words = compactingEarlier ? "Compacting conversation" : "Thinking";
       } else {
         const st = calls[calls.length - 1].status;

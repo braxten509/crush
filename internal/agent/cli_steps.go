@@ -426,6 +426,11 @@ func (s *cliSteps) handleEvent(e cliagent.Event) error {
 		return err
 	case cliagent.EventUserMessage:
 		return s.handleUserMessage(e)
+	case cliagent.EventHelper:
+		if e.Helper != nil && s.a.tasks != nil {
+			s.a.tasks.noteAGYHelper(s.sessionID, *e.Helper)
+		}
+		return nil
 	case cliagent.EventReasoning:
 		return s.handleReasoning(e)
 	case cliagent.EventText:

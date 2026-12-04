@@ -150,10 +150,25 @@ type acpRun struct {
 	warnRaw  string
 	warnMsg  string
 	handleMu sync.Mutex
-	// quiet fires when AGY goes silent after its text mid-turn (see
-	// [agyWritingQuiet]); quietGen, under handleMu, drops a stale firing.
-	quiet    *time.Timer
-	quietGen int
+	// quiet fires when AGY goes silent after its text or a tool mid-turn
+	// (see [agyWritingQuiet]); quietGen, under handleMu, drops a stale
+	// firing. quietAfterText says the silence follows text, quietUp that
+	// the timer fired, and quietShown what showQuiet showed since.
+	quiet          *time.Timer
+	quietGen       int
+	quietAfterText bool
+	quietUp        bool
+	quietShown     string
+
+	// AGY's own helpers (agy_helpers.go): agyLogStart is the size of AGY's
+	// log of the session when the turn began, agyHelpers the watch started
+	// with the turn's first helper, and agyHelpersRunning, under handleMu,
+	// how many of them work.
+	agyLogStart       int64
+	agyHelpers        *agyHelperWatch
+	agyHelperStop     chan struct{}
+	agyHelperDone     chan struct{}
+	agyHelpersRunning int
 
 	// steerURL and steerPassword reach OpenCode's own server. ACP refuses a
 	// second session/prompt while one runs; the server's delivery:"steer"
@@ -235,6 +250,7 @@ func runACPWith(ctx context.Context, m *Model, t Turn, name, bin string, args []
 		r.stopQuiet()
 		r.handleMu.Unlock()
 	}()
+	defer r.stopAGYHelpers()
 	for p.lines.Scan() {
 		var msg rpcMessage
 		if json.Unmarshal(p.lines.Bytes(), &msg) != nil {
@@ -625,6 +641,12 @@ func (r *acpRun) handleResponse(id string, msg rpcMessage) (done bool, err error
 		_ = json.Unmarshal(msg.Result, &res)
 		sid := cmp.Or(res.SessionID, r.loaded)
 		r.session.Store(&sid)
+		if r.name == "agy" {
+			// The helpers this turn starts are named in its log from here.
+			if info, err := os.Stat(agyLogPath(sid)); err == nil {
+				r.agyLogStart = info.Size()
+			}
+		}
 		if r.name == "opencode" {
 			r.steerURL, r.steerPassword = openCodeSteerServer(r.p)
 		}
@@ -679,7 +701,7 @@ func (r *acpRun) flushAGYWarning() error {
 	}
 	raw := r.warnRaw
 	r.warnRaw, r.warnMsg = "", ""
-	r.noteQuiet("agent_message_chunk")
+	r.noteQuiet("agent_message_chunk", "")
 	return r.t.Emit(Event{Type: EventText, Text: raw})
 }
 
@@ -760,7 +782,8 @@ func (r *acpRun) handleUpdate(msg rpcMessage) error {
 				return err
 			}
 		}
-		r.noteQuiet(params.Update.SessionUpdate)
+		r.noteAGYHelperTool(params.Update)
+		r.noteQuiet(params.Update.SessionUpdate, params.Update.Status)
 	}
 	if err := acpHandleUpdate(params.Update, r.calls, r.t.Emit); err != nil {
 		return err
@@ -1065,13 +1088,17 @@ func (r *acpRun) agyWaiting() bool {
 	return !r.toolRunning.Load() && !r.lastUpdate.IsZero() && time.Since(r.lastUpdate) >= agyWritingQuiet
 }
 
-// noteQuiet starts the writing timer after AGY's text and stops it once
-// the model visibly moves on. Other updates leave it as it is. Call it
-// with handleMu held.
-func (r *acpRun) noteQuiet(kind string) {
-	switch kind {
-	case "agent_message_chunk":
-	case "agent_thought_chunk", "tool_call", "tool_call_update":
+// noteQuiet starts the quiet timer after AGY's text or after one of its
+// tools ends (status), and stops it once the model visibly moves on. Other
+// updates leave it as it is. Call it with handleMu held.
+func (r *acpRun) noteQuiet(kind, status string) {
+	switch {
+	case kind == "agent_message_chunk":
+		r.quietAfterText = true
+	case kind == "tool_call_update" && (status == "completed" || status == "failed"):
+		// Silence between steps says nothing, unless a helper works.
+		r.quietAfterText = false
+	case kind == "agent_thought_chunk", kind == "tool_call", kind == "tool_call_update":
 		r.stopQuiet()
 		return
 	default:
@@ -1082,18 +1109,42 @@ func (r *acpRun) noteQuiet(kind string) {
 	r.quiet = time.AfterFunc(agyWritingQuiet, func() {
 		r.handleMu.Lock()
 		defer r.handleMu.Unlock()
-		if gen != r.quietGen || r.toolRunning.Load() {
+		if gen != r.quietGen {
 			return
 		}
 		r.quietGen++
-		slog.Debug("AGY quiet after its text; showing it as writing")
-		_ = r.t.Emit(Event{Type: EventActivity, Activity: ActivityWriting})
+		r.quietUp = true
+		r.showQuiet()
 	})
 }
 
-// stopQuiet stops the writing timer. Call it with handleMu held.
+// showQuiet says what AGY's silence means once the quiet timer fired:
+// waiting on one of its own helpers while one works, else writing a command
+// after its text. A helper found later turns writing into waiting; waiting
+// stays until AGY moves on. Call it with handleMu held.
+func (r *acpRun) showQuiet() {
+	if !r.quietUp || r.toolRunning.Load() {
+		return
+	}
+	activity := ""
+	switch {
+	case r.agyHelpersRunning > 0:
+		activity = ActivityWaitingHelper
+	case r.quietAfterText && r.quietShown == "":
+		activity = ActivityWriting
+	}
+	if activity == "" || activity == r.quietShown {
+		return
+	}
+	r.quietShown = activity
+	slog.Debug("AGY quiet; showing what it does", "activity", activity)
+	_ = r.t.Emit(Event{Type: EventActivity, Activity: activity})
+}
+
+// stopQuiet stops the quiet timer. Call it with handleMu held.
 func (r *acpRun) stopQuiet() {
 	r.quietGen++
+	r.quietUp, r.quietShown = false, ""
 	if r.quiet != nil {
 		r.quiet.Stop()
 	}

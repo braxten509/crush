@@ -78,8 +78,10 @@ type Step struct {
 type chatState struct {
 	busy bool
 	// writing is set while the agent's latest step is writing a tool call
-	// it hasn't sent yet.
+	// it hasn't sent yet, and waiting while it waits on one of its own
+	// helpers.
 	writing bool
+	waiting bool
 	// waitingCall is the tool call waiting for a permission answer.
 	waitingCall string
 	workingDir  string
@@ -146,7 +148,9 @@ func buildItems(msgs []message.Message, st chatState) []Item {
 	}
 	if n := len(msgs); n > 0 {
 		m := msgs[n-1]
-		st.writing = st.busy && m.Role == message.Assistant && m.Activity == "writing" && !m.IsFinished() && len(m.ToolCalls()) == 0
+		quiet := st.busy && m.Role == message.Assistant && !m.IsFinished() && len(m.ToolCalls()) == 0
+		st.writing = quiet && m.Activity == "writing"
+		st.waiting = quiet && m.Activity == "waiting_subagent"
 	}
 	return fold(entries, st)
 }
@@ -357,6 +361,9 @@ func fold(entries []entry, st chatState) []Item {
 			out[i].Activity = groupActivity(out[i].Steps)
 			if st.writing && out[i].Activity == "Thinking" {
 				out[i].Activity = "Writing command"
+			}
+			if st.waiting && out[i].Activity == "Thinking" {
+				out[i].Activity = "Waiting for subagent"
 			}
 		}
 	}

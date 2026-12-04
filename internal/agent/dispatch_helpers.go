@@ -15,7 +15,7 @@ import (
 // The terminal reads them from the chat itself and skips these.
 
 // ChatHelpers returns a chat's helpers, running or ended: its `crush spawn`
-// tasks and its API helpers, oldest first.
+// tasks, its API helpers and AGY's own helpers, oldest first.
 func ChatHelpers(sessionID string) []Task {
 	out := SessionTasks(sessionID)
 	for _, c := range hubCoordinators() {
@@ -25,14 +25,18 @@ func ChatHelpers(sessionID string) []Task {
 			}
 		}
 	}
+	out = append(out, ChatAGYHelpers(sessionID)...)
 	slices.SortFunc(out, func(a, b Task) int { return a.Started.Compare(b.Started) })
 	return out
 }
 
 // StopChatHelper stops one of the chat's helpers for the user: a `crush
 // spawn` task as StopSessionTask does, else an API helper by its ID (its
-// own chat's ID), as agent_stop does.
+// own chat's ID), as agent_stop does. AGY's own helpers stop only with AGY.
 func StopChatHelper(sessionID, id string) error {
+	if isAGYHelper(id) {
+		return ErrBuiltinHelper
+	}
 	err := StopSessionTask(sessionID, id)
 	if !errors.Is(err, ErrTaskNotInSession) {
 		return err

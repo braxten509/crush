@@ -23,6 +23,7 @@ type Helper struct {
 	Delivered      bool      `json:"delivered,omitempty"`
 	StartedBy      string    `json:"started_by,omitempty"` // owning app's client ID (5.5); "" = no app
 	API            bool      `json:"api,omitempty"`        // an API chat's subagent; CLI is then its provider
+	Builtin        bool      `json:"builtin,omitempty"`    // one of AGY's own helpers: no chat of its own, and it can't be stopped alone
 }
 
 // Job is a command running for a chat.

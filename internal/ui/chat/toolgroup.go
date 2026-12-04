@@ -23,6 +23,8 @@ const (
 	StatusCompacting = "Compacting conversation"
 	// StatusWritingCommand shows while the model writes a tool call.
 	StatusWritingCommand = "Writing command"
+	// StatusWaitingSubagent shows while the agent waits on a helper.
+	StatusWaitingSubagent = "Waiting for subagent"
 	// StatusFilesDeleted is a group header's note that its tools deleted
 	// files, when there is no diff to link.
 	StatusFilesDeleted = "Some files were deleted"
@@ -319,8 +321,8 @@ func (g *ToolGroupItem) status() string {
 			if status := retryActivityStatus(last.message.Activity); status != "" {
 				return status
 			}
-			if last.message.Activity == "writing" {
-				return StatusWritingCommand
+			if status := quietActivityStatus(last.message.Activity); status != "" {
+				return status
 			}
 			return StatusThinking
 		}
@@ -353,7 +355,7 @@ func (g *ToolGroupItem) status() string {
 func toolActivity(name string) string {
 	switch name {
 	case "agent", "task":
-		return "Waiting for subagent"
+		return StatusWaitingSubagent
 	case tools.BashToolName:
 		return "Waiting for a tool response..."
 	case tools.JobOutputToolName, tools.JobKillToolName:

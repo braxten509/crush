@@ -88,6 +88,9 @@ type Task struct {
 	// API marks an API chat's subagent (dispatch_helpers.go), listed with
 	// the chat's helpers; it is not one of a hub's tasks.
 	API bool `json:"api,omitempty"`
+	// Builtin marks one of AGY's own helpers (agy_helpers.go), listed with
+	// the chat's helpers: it has no Crush chat, and Crush can't stop it.
+	Builtin bool `json:"builtin,omitempty"`
 	// delivering covers the handoff to the parent, including work before
 	// Run accepts it. Unlike Delivered, it clears even if delivery fails.
 	delivering bool
@@ -189,6 +192,8 @@ type taskHub struct {
 	// resumeMu runs one resume of the tasks other hubs left unfinished at
 	// a time; every resume claims again.
 	resumeMu sync.Mutex
+	// agyHelpers holds AGY's own helpers by chat (agy_helpers.go).
+	agyHelpers agyHelperList
 	// sessionRuns owns non-interactive runs and their follow-up producers.
 	agyTurns           sync.Map // active Agy turn ID to agyCommandTurn
 	sessionRuns        map[string]*sessionRun

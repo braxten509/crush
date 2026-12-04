@@ -8,7 +8,9 @@
   // name's hover text (owner, 2026-10-21). The stop cross keeps its place on
   // every row and shows on hover; it stops a helper or kills a job at once,
   // as the sheet's Stop and Kill. A sub-agent's name opens its chat
-  // (helperchats.svelte.js, owner 2026-10-21).
+  // (helperchats.svelte.js, owner 2026-10-21). One of AGY's own helpers
+  // (builtin) has no chat and can't be stopped alone: its row has neither,
+  // the cross's place kept empty (owner, 2026-12-04).
   import Icon from "../Icon.svelte";
   import { openHelperChat } from "../../lib/stores/helperchats.svelte.js";
   import { helperInfo, runningHelpers, secondNow, since, stopHelper } from "../../lib/live/helpers.svelte.js";
@@ -19,7 +21,7 @@
     {
       id: "subagents",
       title: "Subagents",
-      rows: runningHelpers().map((h) => ({ key: `helper:${h.id}`, text: h.name || "sub-agent", title: `${h.name || "sub-agent"} · ${helperInfo(h, now)}`, info: since(h.started, now), open: () => openHelperChat(h), stop: () => stopHelper(h), label: "Stop" })),
+      rows: runningHelpers().map((h) => ({ key: `helper:${h.id}`, text: h.name || "sub-agent", title: `${h.name || "sub-agent"} · ${helperInfo(h, now)}`, info: since(h.started, now), open: h.builtin ? null : () => openHelperChat(h), stop: h.builtin ? null : () => stopHelper(h), label: "Stop" })),
     },
     {
       id: "background",
@@ -44,7 +46,11 @@
           <span class="text" title={row.title ?? row.text}>{row.text}</span>
         {/if}
         <span class="info">{row.info}</span>
-        <button class="stop" type="button" tabindex="-1" title={row.label} aria-label="{row.label} {row.text}" onclick={row.stop}><Icon name="cross" size={12} /></button>
+        {#if row.stop}
+          <button class="stop" type="button" tabindex="-1" title={row.label} aria-label="{row.label} {row.text}" onclick={row.stop}><Icon name="cross" size={12} /></button>
+        {:else}
+          <span class="stop" aria-hidden="true"></span>
+        {/if}
       </li>
     {/each}
   </ul>

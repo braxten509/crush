@@ -88,6 +88,7 @@ export function secondNow() {
 // The Sub-agents row's info (background.go:258-267): "<cli>/<model>[/<effort>]
 // [ · read-only] · <elapsed>". The fast flag is not shown, as in the terminal.
 export function helperInfo(h, now = Date.now()) {
+  if (h.builtin) return `AGY's own helper · ${since(h.started, now)}`;
   let model = h.model ?? "";
   if (h.effort) model += `/${h.effort}`;
   if (h.read_only) model += " · read-only";
@@ -262,7 +263,8 @@ function showChat(sid) {
 // message (background.go:172-178).
 export async function stopHelper(h) {
   const sid = helpers.sid;
-  if (!sid || !h?.id) return false;
+  // AGY's own helpers stop only with AGY.
+  if (!sid || !h?.id || h.builtin) return false;
   const { held } = helpers.records;
   held.set(h.id, 0);
   try {

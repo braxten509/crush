@@ -12,7 +12,7 @@ import (
 // scopes them.
 
 func (w *AppWorkspace) Helpers(_ context.Context, sessionID string) ([]agent.Task, error) {
-	return agent.SessionTasks(sessionID), nil
+	return append(agent.SessionTasks(sessionID), agent.ChatAGYHelpers(sessionID)...), nil
 }
 
 func (w *AppWorkspace) StopHelper(_ context.Context, sessionID, id string) error {

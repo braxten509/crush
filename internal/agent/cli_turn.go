@@ -204,6 +204,10 @@ func (a *sessionAgent) cliStream(m *cliagent.Model, call SessionAgentCall, hando
 			nameNew()
 			err = m.Run(ctx, turn)
 		}
+		if m.Kind == config.TypeAGYCLI && a.tasks != nil {
+			// AGY's own helpers end with its turn, however it ended.
+			a.tasks.endAGYHelpers(call.SessionID, time.Now())
+		}
 
 		// Whatever happened, the native session has now seen everything up
 		// to here; the next turn resumes it and only hands over what other

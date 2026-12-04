@@ -21,5 +21,6 @@ func HelperFromTask(t Task) proto.Helper {
 		Delivered:      t.Delivered,
 		StartedBy:      t.StartedBy,
 		API:            t.API,
+		Builtin:        t.Builtin,
 	}
 }

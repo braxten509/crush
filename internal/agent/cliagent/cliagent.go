@@ -47,6 +47,7 @@ const (
 	EventContextBudget                  // Native compaction boundary, not the full model window.
 	EventTodos                          // Input (the CLI's plan as Crush todos tool input)
 	EventMarker                         // Marker only: the CLI's own ID for what it said so far
+	EventHelper                         // Helper: one of the agent's own helpers started or ended (AGY's invoke_subagent)
 )
 
 // Marker is a CLI's own ID for a Crush message, recorded as replies arrive
@@ -81,6 +82,9 @@ const ActivityWriting = "writing"
 // ActivityThinking says the model is thinking.
 const ActivityThinking = "thinking"
 
+// ActivityWaitingHelper says the agent waits on one of its own helpers.
+const ActivityWaitingHelper = "waiting_subagent"
+
 // TextBreak is sent as text when a new text block starts. It separates two
 // of the model's messages that land in one step and is dropped otherwise.
 const TextBreak = "\n\n"
@@ -108,6 +112,7 @@ type Event struct {
 	Session  string
 	Activity string
 	Marker   *Marker
+	Helper   *AGYHelper
 }
 
 // Turn is one user prompt sent to a CLI.

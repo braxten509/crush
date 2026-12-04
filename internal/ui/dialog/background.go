@@ -187,6 +187,9 @@ func (b *Background) HandleMsg(msg tea.Msg) Action {
 		if !ok {
 			break
 		}
+		if item.task != nil && item.task.Builtin {
+			return ActionCmd{func() tea.Msg { return util.NewInfoMsg("AGY's own helpers stop with AGY; stop the chat to stop them") }}
+		}
 		sel := b.list.Selected()
 		b.items = slices.DeleteFunc(b.items, func(i list.FilterableItem) bool { return i == item })
 		b.list.SetItems(b.items...)
@@ -284,6 +287,9 @@ func (i *BackgroundItem) title() string {
 }
 
 func (i *BackgroundItem) info() string {
+	if i.task != nil && i.task.Builtin {
+		return "AGY's own helper · " + since(i.task.Started)
+	}
 	if i.task != nil {
 		model := i.task.Model
 		if i.task.Effort != "" {

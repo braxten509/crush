@@ -151,6 +151,7 @@ export function groupStatus({ live = true, last = null, busy = false, compacting
       const retry = retryWords(last.activity);
       if (retry) return retry;
       if (last.activity === "writing") return "Writing command";
+      if (last.activity === "waiting_subagent") return "Waiting for subagent";
       return "Thinking";
     }
   } else if (last.kind === "tool") {

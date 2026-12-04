@@ -183,8 +183,8 @@ func (a *AssistantMessageItem) activityStatus(now time.Time) string {
 	if status := retryActivityStatus(a.message.Activity); status != "" {
 		return status
 	}
-	if a.message.Activity == "writing" {
-		return StatusWritingCommand
+	if status := quietActivityStatus(a.message.Activity); status != "" {
+		return status
 	}
 	if a.message.Activity == "thinking" || a.message.IsThinking() {
 		return StatusThinking
@@ -201,6 +201,19 @@ func retryActivityStatus(activity string) string {
 		return "Rate limited — waiting to retry"
 	case "retrying":
 		return "Waiting to retry"
+	default:
+		return ""
+	}
+}
+
+// quietActivityStatus says what an agent CLI's silence means, when Crush
+// can tell: writing a command, or waiting on one of its own helpers.
+func quietActivityStatus(activity string) string {
+	switch activity {
+	case "writing":
+		return StatusWritingCommand
+	case "waiting_subagent":
+		return StatusWaitingSubagent
 	default:
 		return ""
 	}

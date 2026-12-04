@@ -82,7 +82,7 @@
 
   // The row leaves at once and the selection stays at its place (background.go:163-171).
   function stop(row) {
-    if (!row) return;
+    if (!row || row.helper?.builtin) return; // AGY's own helpers stop only with AGY
     selectedAt = rows.indexOf(row);
     selectedKey = null;
     if (row.helper) stopHelper(row.helper);
@@ -188,15 +188,17 @@
           <span class="name">{row.text}</span>
           <span class="info">{row.info}</span>
           <span class="slot">
-            <button
-              type="button"
-              class="act"
-              tabindex="-1"
-              onclick={(event) => {
-                event.stopPropagation();
-                stop(row);
-              }}>{action}</button
-            >
+            {#if !row.helper?.builtin}
+              <button
+                type="button"
+                class="act"
+                tabindex="-1"
+                onclick={(event) => {
+                  event.stopPropagation();
+                  stop(row);
+                }}>{action}</button
+              >
+            {/if}
           </span>
         </div>
       {/each}

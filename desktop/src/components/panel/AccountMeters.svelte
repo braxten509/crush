@@ -65,40 +65,38 @@
   </span>
 {/snippet}
 
-{#snippet totalBar(at, part)}
-  <div class="total-meter" data-span={SPANS[at]}>
-    <div class="total-meter-top">
-      <span class="total-span">{SPANS[at]}</span>
-      {#if part}
-        <span class="total-pct {part.level}">{part.left}%</span>
-      {:else}
-        <span class="total-pct none">–</span>
-      {/if}
-    </div>
-    <span class="bar">{#if part}<span class="fill {part.level}" style:width="{part.left}%"></span>{/if}</span>
+{#snippet totalCell(part)}
+  <div class="total-cell">
+    {#if part}
+      <span class="total-pct {part.level}">{part.left}%</span>
+      <span class="bar"><span class="fill {part.level}" style:width="{part.left}%"></span></span>
+    {:else}
+      <span class="total-pct none">–</span>
+      <span class="bar"></span>
+    {/if}
   </div>
 {/snippet}
 
 {#if totals.length > 0}
   <section class="panel-section totals-box" data-section="provider-totals" data-spans={spanIds.length} aria-label="Totals" style:--spans={spanIds.length}>
-    <h2 class="totals-head"><span class="label col">Totals</span></h2>
+    <h2 class="totals-head">
+      <span class="label col">Totals</span>
+      {#each spanIds as at (at)}<span class="col" data-span={SPANS[at]}>{SPANS[at]}</span>{/each}
+    </h2>
     {#each totals as total (total.kind)}
       <div class="total-group" class:idle={total.state === "idle"} data-provider-total={total.kind}>
-        <div class="total-top">
-          <span class="total-name">{total.name}</span>
-          {#if NOTE[total.state]}<span class="total-note">{NOTE[total.state]}</span>{/if}
+        <div class="total-row">
+          <span class="total-name"><span class="text">{total.name}</span></span>
+          {#if NOTE[total.state]}
+            <span class="total-note">{NOTE[total.state]}</span>
+          {:else}
+            {#each spanIds as at (at)}{@render totalCell(total.parts[at])}{/each}
+          {/if}
         </div>
-        {#if !NOTE[total.state]}
-          <div class="total-bars">
-            {#each spanIds as at (at)}{@render totalBar(at, total.parts[at])}{/each}
-          </div>
-        {/if}
         {#each total.families as family (family.name)}
-          <div class="total-family" data-total-family={family.name}>
-            <div class="total-subname">{family.name}</div>
-            <div class="total-bars">
-              {#each spanIds as at (at)}{@render totalBar(at, family.parts[at])}{/each}
-            </div>
+          <div class="total-row total-family" data-total-family={family.name}>
+            <span class="total-name"><span class="text">{family.name}</span></span>
+            {#each spanIds as at (at)}{@render totalCell(family.parts[at])}{/each}
           </div>
         {/each}
       </div>
@@ -155,21 +153,32 @@
     margin-bottom: calc(22 * var(--px));
     padding-inline-end: calc(6 * var(--px) + 1px);
   }
-  /* Share the divider's outer edges, with its own neat stacked-bar layout
-     inside (owner, 2026-12-05, pick B). */
+  /* Share the divider's outer edges, with name on the left and stacked
+     percent + bar cells to the right (owner, 2026-12-05). */
   .totals-box {
+    --total-col: calc(74 * var(--px));
     box-sizing: border-box;
     inline-size: calc(100cqw - var(--usage-edge-offset));
     margin-inline-start: var(--usage-edge-offset);
-    padding: calc(12 * var(--px)) calc(14 * var(--px));
+    padding: calc(11 * var(--px)) calc(13 * var(--px));
     background: var(--band);
     border: 1px solid var(--rule-faint);
+  }
+  .totals-box[data-spans="2"] {
+    --total-col: calc(88 * var(--px));
+  }
+  .totals-head,
+  .total-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) repeat(var(--spans), var(--total-col));
+    column-gap: calc(12 * var(--px));
+    align-items: center;
   }
   .totals-head {
     margin: 0 0 calc(8 * var(--px));
   }
   .total-group {
-    padding: calc(9 * var(--px)) 0;
+    padding: calc(8 * var(--px)) 0;
     border-top: 1px solid var(--rule-faint);
   }
   .total-group:first-of-type {
@@ -179,46 +188,40 @@
   .total-group:last-of-type {
     padding-bottom: 0;
   }
-  .total-top {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: calc(8 * var(--px));
-    margin-bottom: calc(6 * var(--px));
+  .total-row {
+    min-height: calc(30 * var(--px));
   }
   .total-name {
+    display: flex;
+    align-items: center;
+    min-width: 0;
     font: var(--t-small);
     color: var(--ink);
   }
-  .total-note {
-    font: var(--t-small);
+  .total-family {
+    margin-top: calc(4 * var(--px));
+  }
+  .total-family .total-name {
+    padding-left: calc(10 * var(--px));
     color: var(--slate);
   }
-  .total-bars {
-    display: grid;
-    grid-template-columns: repeat(var(--spans), minmax(0, 1fr));
-    column-gap: calc(14 * var(--px));
+  .total-note {
+    grid-column: 2 / -1;
+    font: var(--t-small);
+    color: var(--slate);
+    white-space: nowrap;
   }
-  .total-meter {
+  .total-cell {
     display: flex;
     flex-direction: column;
     gap: calc(4 * var(--px));
     min-width: 0;
   }
-  .total-meter-top {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: calc(6 * var(--px));
-    font-variant-numeric: tabular-nums;
-  }
-  .total-span {
-    font: var(--t-small);
-    color: var(--slate);
-  }
   .total-pct {
     font: var(--t-small);
+    font-variant-numeric: tabular-nums;
     color: var(--ink);
+    line-height: 1.1;
   }
   .total-pct.low {
     color: var(--amber-ink);
@@ -227,15 +230,6 @@
     color: var(--error-ink);
   }
   .total-pct.none {
-    color: var(--slate);
-  }
-  .total-family {
-    margin-top: calc(8 * var(--px));
-    padding-left: calc(10 * var(--px));
-  }
-  .total-subname {
-    margin-bottom: calc(4 * var(--px));
-    font: var(--t-small);
     color: var(--slate);
   }
   .totals-box .bar {

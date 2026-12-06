@@ -192,4 +192,49 @@ describe("the meters follow the shown chat's model after a change", () => {
       vi.useRealTimers();
     }
   });
+
+  it("hides big usage limit meters when Totals and hideTopLimits are both on, keeping Context and Cost", async () => {
+    const svelte = await import("svelte");
+    const { accountMeters } = await import("../../lib/stores/accountmeters.svelte.js");
+    const Meters = (await import("./Meters.svelte")).default;
+    const prevRect = Range.prototype.getBoundingClientRect;
+    const prevRO = globalThis.ResizeObserver;
+    Range.prototype.getBoundingClientRect = () => ({ width: 0, height: 0, top: 0, left: 0, bottom: 0, right: 0 });
+    globalThis.ResizeObserver = class {
+      observe() {}
+      disconnect() {}
+    };
+    let mounted;
+    try {
+      await showChat("claude-code");
+      accountMeters.totalsOn = true;
+      accountMeters.hideTopLimits = false;
+      mounted = svelte.mount(Meters, { target: document.body });
+      svelte.flushSync();
+
+      const meterIds = () => [...document.body.querySelectorAll("[data-meter]")].map((el) => el.getAttribute("data-meter"));
+      expect(meterIds()).toEqual(["context", "limit_5h"]);
+
+      accountMeters.hideTopLimits = true;
+      svelte.flushSync();
+      expect(meterIds()).toEqual(["context"]);
+
+      // Turning Totals off brings the big usage limit meters right back.
+      accountMeters.totalsOn = false;
+      svelte.flushSync();
+      expect(meterIds()).toEqual(["context", "limit_5h"]);
+
+      // Pay-per-use API chats still show Cost alongside Context when both switches are on.
+      accountMeters.totalsOn = true;
+      await deliver(ev("session", "updated", { id: "c", title: "Chat", updated_at: 2, cost: 0.42, model: { provider: "anthropic", model: "claude-opus-5-5" } }));
+      svelte.flushSync();
+      expect(meterIds()).toEqual(["context", "cost"]);
+    } finally {
+      if (mounted) svelte.unmount(mounted);
+      Range.prototype.getBoundingClientRect = prevRect;
+      globalThis.ResizeObserver = prevRO;
+      accountMeters.totalsOn = false;
+      accountMeters.hideTopLimits = false;
+    }
+  });
 });

@@ -47,6 +47,7 @@
       ? providerTotals({
           accounts: fallback.accounts,
           byKind: limits.byKind,
+          inUse,
           fallbackOrder: fallback.order,
           stopRules: fallback.stopRules,
           providers: ws.providers,
@@ -105,7 +106,9 @@
     {#each totals as total (total.kind)}
       <div class="total-group" class:idle={total.state === "idle"} data-provider-total={total.kind}>
         <div class="total-row">
-          <span class="total-name"><span class="text">{total.name}</span></span>
+          <span class="total-name">
+            <span class="text">{total.name}</span>{#if total.inUse}<span class="dot" aria-label="in use"></span>{/if}
+          </span>
           {#if NOTE[total.state]}
             <span class="total-note">{NOTE[total.state]}</span>
           {:else}
@@ -215,6 +218,7 @@
   .total-name {
     display: flex;
     align-items: center;
+    gap: calc(6 * var(--px));
     min-width: 0;
     color: var(--ink);
   }

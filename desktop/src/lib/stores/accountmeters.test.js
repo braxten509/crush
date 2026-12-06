@@ -231,6 +231,24 @@ describe("account meters", () => {
     expect(withFallback[1].families.map((f) => [f.name, f.parts.map((p) => p?.left ?? null)])).toEqual([["Claude", [64, 30, null]]]);
   });
 
+  it("marks only the active chat's provider in Totals, even while checking", () => {
+    const byKind = { "claude-code": reading("claude-code", "", 20, 40) };
+    const claudeInUse = providerTotals({ accounts, byKind, inUse: { kind: "claude-code", account: "c2" }, now });
+    expect(claudeInUse.map((t) => [t.kind, t.inUse])).toEqual([
+      ["claude-code", true],
+      ["codex-cli", false],
+    ]);
+
+    const codexChecking = providerTotals({ accounts, byKind, inUse: { kind: "codex-cli", account: "" }, now });
+    expect(codexChecking.map((t) => [t.kind, t.inUse])).toEqual([
+      ["claude-code", false],
+      ["codex-cli", true],
+    ]);
+
+    const noneInUse = providerTotals({ accounts, byKind, inUse: { kind: "", account: "" }, now });
+    expect(noneInUse.every((t) => !t.inUse)).toBe(true);
+  });
+
   it("hides Month when no provider reports one and shows it when any provider does", () => {
     const byKind = { "claude-code": reading("claude-code", "", 20, 40) };
     const groups = accountGroups({ accounts: accounts.slice(0, 1), byKind, now });
@@ -268,6 +286,7 @@ describe("the account meter timer", () => {
     accountPollConnected(false);
     accountMeters.on = false;
     accountMeters.totalsOn = false;
+    accountMeters.hideTopLimits = false;
     vi.useRealTimers();
   });
 

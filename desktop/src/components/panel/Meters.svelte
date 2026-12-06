@@ -12,6 +12,7 @@
   import { metersPerRow } from "./metergrid.js";
   import { creditsNow, meterNow, meterRoom, refillNow } from "./panel.svelte.js";
   import { useRefill } from "../../lib/fallback/store.svelte.js";
+  import { accountMeters } from "../../lib/stores/accountmeters.svelte.js";
 
   // The reset times count down and a window past its reset is whole again.
   let now = $state(Date.now());
@@ -22,9 +23,13 @@
 
   const model = $derived(meterNow(now));
   const credits = $derived(creditsNow());
+  const hideUsageLimits = $derived(accountMeters.totalsOn && accountMeters.hideTopLimits);
+  const visibleModelMeters = $derived(
+    hideUsageLimits ? model.meters.filter((m) => !String(m.id ?? "").startsWith("limit_")) : model.meters,
+  );
   const meters = $derived(credits
-    ? [...model.meters, { id: "credits", label: "Credits", text: credits, bar: false }]
-    : model.meters);
+    ? [...visibleModelMeters, { id: "credits", label: "Credits", text: credits, bar: false }]
+    : visibleModelMeters);
   const perRow = $derived(metersPerRow(meters.length));
   const rows = $derived(Array.from({ length: Math.ceil(meters.length / perRow) }, (_, i) =>
     meters.slice(i * perRow, (i + 1) * perRow)));

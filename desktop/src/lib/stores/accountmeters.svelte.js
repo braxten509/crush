@@ -23,6 +23,7 @@ import { leftPercent, limits, limitsKey, readTime } from "./limits.svelte.js";
 
 const KEY = "crush-desktop.account-meters";
 const TOTALS_KEY = "crush-desktop.provider-totals";
+const HIDE_TOP_LIMITS_KEY = "crush-desktop.totals-hide-top-limits";
 const ACCOUNTS_COLLAPSED_KEY = "crush-desktop.account-meters-collapsed";
 
 function readFlag(key) {
@@ -36,6 +37,7 @@ function readFlag(key) {
 export const accountMeters = $state({
   on: readFlag(KEY),
   totalsOn: readFlag(TOTALS_KEY),
+  hideTopLimits: readFlag(HIDE_TOP_LIMITS_KEY),
   collapsed: readFlag(ACCOUNTS_COLLAPSED_KEY),
 });
 
@@ -102,6 +104,15 @@ export function setProviderTotals(on) {
     // Not kept past this run; the switch still works.
   }
   restart();
+}
+
+export function setTotalsHideTopLimits(hide) {
+  accountMeters.hideTopLimits = Boolean(hide);
+  try {
+    globalThis.localStorage?.setItem(HIDE_TOP_LIMITS_KEY, hide ? "on" : "off");
+  } catch {
+    // Not kept past this run; the switch still works.
+  }
 }
 
 // The listed tools, in LIST_KINDS order: those with a signed-in account, and
@@ -316,7 +327,7 @@ function combineParts(entries) {
 // accounts), deducting the larger of each account's active fallback hold-back
 // and its stop-rule floor from each span, and totaling model sub-groups under
 // their provider as well.
-export function providerTotals({ accounts = [], byKind = {}, fallbackOrder = null, stopRules = null, providers = null, now = Date.now(), cliSignedIn = null } = {}) {
+export function providerTotals({ accounts = [], byKind = {}, inUse = { kind: "", account: "" }, fallbackOrder = null, stopRules = null, providers = null, now = Date.now(), cliSignedIn = null } = {}) {
   return listedKinds(accounts, byKind, { cliSignedIn }).map((kind) => {
     const known = accounts.filter((a) => a.kind === kind);
     const logins = known.length ? known.filter((a) => a.signed_in) : [{ id: "", kind, name: TOOL_NAMES[kind], signed_in: true }];
@@ -344,6 +355,7 @@ export function providerTotals({ accounts = [], byKind = {}, fallbackOrder = nul
       return {
         kind,
         name: tool,
+        inUse: inUse.kind === kind,
         state: hasChecking ? "checking" : hasError ? "error" : "checking",
         parts: SPAN_WINDOWS.map(() => null),
         families: [],
@@ -394,6 +406,7 @@ export function providerTotals({ accounts = [], byKind = {}, fallbackOrder = nul
     return {
       kind,
       name: tool,
+      inUse: inUse.kind === kind,
       state: readAccounts.every((a) => a.idle) ? "idle" : "ready",
       parts: ownEntries,
       families,

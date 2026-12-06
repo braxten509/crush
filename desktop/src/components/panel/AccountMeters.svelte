@@ -68,11 +68,10 @@
 {#snippet totalCell(part)}
   <div class="total-cell">
     {#if part}
-      <span class="total-pct {part.level}">{part.left}%</span>
       <span class="bar"><span class="fill {part.level}" style:width="{part.left}%"></span></span>
+      <span class="pct {part.level}"><span class="room" aria-hidden="true">100%</span><span>{part.left}%</span></span>
     {:else}
-      <span class="total-pct none">–</span>
-      <span class="bar"></span>
+      <span class="pct none">–</span>
     {/if}
   </div>
 {/snippet}
@@ -153,32 +152,32 @@
     margin-bottom: calc(22 * var(--px));
     padding-inline-end: calc(6 * var(--px) + 1px);
   }
-  /* Share the divider's outer edges, with name on the left and stacked
-     percent + bar cells to the right (owner, 2026-12-05). */
+  /* Share the divider's outer edges, with name on the left and inline
+     bar + percent columns to the right (owner, 2026-12-05). */
   .totals-box {
-    --total-col: calc(74 * var(--px));
+    --total-col: calc(82 * var(--px));
     box-sizing: border-box;
     inline-size: calc(100cqw - var(--usage-edge-offset));
     margin-inline-start: var(--usage-edge-offset);
-    padding: calc(11 * var(--px)) calc(13 * var(--px));
+    padding: calc(10 * var(--px)) calc(12 * var(--px));
     background: var(--band);
     border: 1px solid var(--rule-faint);
   }
   .totals-box[data-spans="2"] {
-    --total-col: calc(88 * var(--px));
+    --total-col: calc(104 * var(--px));
   }
   .totals-head,
   .total-row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) repeat(var(--spans), var(--total-col));
-    column-gap: calc(12 * var(--px));
+    column-gap: calc(10 * var(--px));
     align-items: center;
   }
   .totals-head {
-    margin: 0 0 calc(8 * var(--px));
+    margin: 0 0 calc(6 * var(--px));
   }
   .total-group {
-    padding: calc(8 * var(--px)) 0;
+    padding: calc(5 * var(--px)) 0;
     border-top: 1px solid var(--rule-faint);
   }
   .total-group:first-of-type {
@@ -189,56 +188,37 @@
     padding-bottom: 0;
   }
   .total-row {
-    min-height: calc(30 * var(--px));
+    min-height: calc(24 * var(--px));
+    font: var(--t-small);
+    font-variant-numeric: tabular-nums;
   }
   .total-name {
     display: flex;
     align-items: center;
     min-width: 0;
-    font: var(--t-small);
     color: var(--ink);
   }
-  .total-family {
-    margin-top: calc(4 * var(--px));
-  }
   .total-family .total-name {
-    padding-left: calc(10 * var(--px));
+    padding-left: calc(8 * var(--px));
     color: var(--slate);
   }
   .total-note {
     grid-column: 2 / -1;
-    font: var(--t-small);
     color: var(--slate);
     white-space: nowrap;
   }
   .total-cell {
     display: flex;
-    flex-direction: column;
-    gap: calc(4 * var(--px));
+    align-items: center;
+    gap: calc(6 * var(--px));
     min-width: 0;
   }
-  .total-pct {
-    font: var(--t-small);
-    font-variant-numeric: tabular-nums;
-    color: var(--ink);
-    line-height: 1.1;
-  }
-  .total-pct.low {
-    color: var(--amber-ink);
-  }
-  .total-pct.out {
-    color: var(--error-ink);
-  }
-  .total-pct.none {
-    color: var(--slate);
-  }
   .totals-box .bar {
-    flex: none;
-    width: 100%;
+    flex: 1;
     height: calc(6 * var(--px));
     background: var(--paper);
   }
-  .total-group.idle .total-pct {
+  .total-group.idle .pct {
     color: var(--slate);
   }
   .total-group.idle .fill {

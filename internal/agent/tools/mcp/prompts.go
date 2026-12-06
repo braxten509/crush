@@ -21,10 +21,11 @@ func Prompts() iter.Seq2[string, []*Prompt] {
 
 // GetPromptMessages retrieves the content of an MCP prompt with the given arguments.
 func GetPromptMessages(ctx context.Context, cfg *config.ConfigStore, clientName, promptName string, args map[string]string) ([]string, error) {
-	c, err := getOrRenewClient(ctx, cfg, clientName)
+	c, release, err := leaseOrRenewClient(ctx, cfg, clientName)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	result, err := c.GetPrompt(ctx, &mcp.GetPromptParams{
 		Name:      promptName,
 		Arguments: args,

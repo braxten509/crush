@@ -190,3 +190,105 @@ func TestTreeHeadReadsTheHead(t *testing.T) {
 	require.Equal(t, marked(), head(id))
 	require.Empty(t, head("no-such-chat"))
 }
+
+// TestListPageAndUserAssistantQueries verifies that SQL-paged message reads,
+// user-message reads, and last-assistant reads match full-history results
+// across user-aligned pages and `before` cursors.
+func TestListPageAndUserAssistantQueries(t *testing.T) {
+	svc, id := newTestService(t)
+	ctx := t.Context()
+	paged, ok := svc.(PagedService)
+	require.True(t, ok)
+
+	create := func(role MessageRole, text string) Message {
+		msg, err := svc.Create(ctx, id, CreateMessageParams{Role: role, Parts: []ContentPart{TextContent{Text: text}}})
+		require.NoError(t, err)
+		return msg
+	}
+
+	u1 := create(User, "u1")
+	a1 := create(Assistant, "a1")
+	t1 := create(Tool, "t1")
+	u2 := create(User, "u2")
+	a2 := create(Assistant, "a2")
+	t2 := create(Tool, "t2")
+	u3 := create(User, "u3")
+	a3 := create(Assistant, "a3")
+
+	// Requesting last=2 lands on u3..a3 (starts on user boundary u3).
+	page1, err := paged.ListPage(ctx, id, 2, "")
+	require.NoError(t, err)
+	require.Equal(t, []string{u3.ID, a3.ID}, []string{page1[0].ID, page1[1].ID})
+
+	// Requesting last=2 before u3 lands on a2,t2 and extends back to user u2.
+	page2, err := paged.ListPage(ctx, id, 2, u3.ID)
+	require.NoError(t, err)
+	require.Len(t, page2, 3)
+	require.Equal(t, []string{u2.ID, a2.ID, t2.ID}, []string{page2[0].ID, page2[1].ID, page2[2].ID})
+
+	// Requesting before u2 returns the oldest turn u1,a1,t1.
+	page3, err := paged.ListPage(ctx, id, 3, u2.ID)
+	require.NoError(t, err)
+	require.Equal(t, []string{u1.ID, a1.ID, t1.ID}, []string{page3[0].ID, page3[1].ID, page3[2].ID})
+
+	// Unknown before ID returns empty.
+	empty, err := paged.ListPage(ctx, id, 2, "does-not-exist")
+	require.NoError(t, err)
+	require.Empty(t, empty)
+
+	// User messages come back newest first.
+	users, err := svc.ListUserMessages(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, []string{u3.ID, u2.ID, u1.ID}, []string{users[0].ID, users[1].ID, users[2].ID})
+
+	// Last assistant message returns a3.
+	lastAsst, err := svc.GetLastAssistantMessage(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, a3.ID, lastAsst.ID)
+
+	// No unresolved tool calls yet.
+	unresolved, err := paged.HasUnresolvedToolCall(ctx, id)
+	require.NoError(t, err)
+	require.False(t, unresolved)
+
+	// A finished assistant message with an orphaned tool_call (e.g., crash
+	// between settlement updating the assistant and writing its tool_result)
+	// is detected across the full active ancestry even outside the newest page.
+	orphanAsst, err := svc.Create(ctx, id, CreateMessageParams{
+		Role: Assistant,
+		Parts: []ContentPart{
+			ToolCall{ID: "tc-orphan", Name: "bash", Finished: true},
+			Finish{Reason: FinishReasonToolUse, Time: 1},
+		},
+	})
+	require.NoError(t, err)
+	_ = create(User, "u4")
+	_ = create(Assistant, "a4")
+	unresolved, err = paged.HasUnresolvedToolCall(ctx, id)
+	require.NoError(t, err)
+	require.True(t, unresolved, "finished assistant with missing tool_result must be detected")
+
+	// Adding the matching tool_result clears it.
+	_, err = svc.Create(ctx, id, CreateMessageParams{
+		Role:  Tool,
+		Parts: []ContentPart{ToolResult{ToolCallID: "tc-orphan", Name: "bash", Content: "done"}},
+	})
+	require.NoError(t, err)
+	unresolved, err = paged.HasUnresolvedToolCall(ctx, id)
+	require.NoError(t, err)
+	require.False(t, unresolved)
+
+	// ListUpTo walks ancestry rooted at a cutoff even after switching branches.
+	tree := svc.(TreeService)
+	require.NoError(t, tree.SwitchTree(ctx, id, u2.ID))
+	_ = create(Assistant, "alt-branch")
+	upTo, err := paged.ListUpTo(ctx, id, orphanAsst.ID)
+	require.NoError(t, err)
+	require.Equal(t, orphanAsst.ID, upTo[len(upTo)-1].ID)
+	require.Equal(t, u1.ID, upTo[0].ID)
+
+	// Missing cutoff returns empty.
+	missing, err := paged.ListUpTo(ctx, id, "missing-cutoff")
+	require.NoError(t, err)
+	require.Empty(t, missing)
+}

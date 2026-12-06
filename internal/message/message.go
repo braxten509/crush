@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -72,6 +73,23 @@ type Service interface {
 	// message known to the service. Intended for shutdown and
 	// session-switch paths.
 	FlushAll(ctx context.Context) error
+}
+
+// PagedService is an optional extension implemented by the SQLite message
+// store to load only the requested page of messages without unmarshaling
+// older history.
+type PagedService interface {
+	ListPage(ctx context.Context, sessionID string, last int, before string) ([]Message, error)
+	ListUpTo(ctx context.Context, sessionID, headMessageID string) ([]Message, error)
+	HasUnresolvedToolCall(ctx context.Context, sessionID string) (bool, error)
+}
+
+type pagedTreeStorage interface {
+	ListTreeMessagesPage(ctx context.Context, sessionID string, last int, before string) ([]db.Message, error)
+	ListTreeMessagesUpTo(ctx context.Context, sessionID, headMessageID string) ([]db.Message, error)
+	ListTreeUserMessages(ctx context.Context, sessionID string, limit int) ([]db.Message, error)
+	GetLastTreeAssistantMessage(ctx context.Context, sessionID string) (db.Message, error)
+	HasUnresolvedTreeToolCall(ctx context.Context, sessionID string) (bool, error)
 }
 
 type service struct {
@@ -325,7 +343,107 @@ func (s *service) ListFromSummary(ctx context.Context, sessionID, summaryMessage
 	return messages, nil
 }
 
+func (s *service) ListPage(ctx context.Context, sessionID string, last int, before string) ([]Message, error) {
+	if last <= 0 && before == "" {
+		return s.List(ctx, sessionID)
+	}
+	if err := s.migrateReviews(ctx, sessionID); err != nil {
+		return nil, err
+	}
+	if err := s.countReviews(ctx, sessionID); err != nil {
+		slog.Warn("Could not add line counts to saved reviews", "session", sessionID, "error", err)
+	}
+	if paged, ok := s.q.(pagedTreeStorage); ok {
+		dbMessages, err := paged.ListTreeMessagesPage(ctx, sessionID, last, before)
+		if err != nil {
+			return nil, err
+		}
+		messages := make([]Message, len(dbMessages))
+		for i, dbMessage := range dbMessages {
+			messages[i], err = s.fromDBItem(dbMessage)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return messages, nil
+	}
+	msgs, err := s.List(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if before != "" {
+		i := slices.IndexFunc(msgs, func(m Message) bool { return m.ID == before })
+		if i < 0 {
+			return nil, nil
+		}
+		msgs = msgs[:i]
+	}
+	if last > 0 && len(msgs) > last {
+		start := len(msgs) - last
+		for i := start; i >= 0 && i >= start-last; i-- {
+			if msgs[i].Role == User {
+				return msgs[i:], nil
+			}
+		}
+		return msgs[start:], nil
+	}
+	return msgs, nil
+}
+
+func (s *service) ListUpTo(ctx context.Context, sessionID, headMessageID string) ([]Message, error) {
+	if err := s.migrateReviews(ctx, sessionID); err != nil {
+		return nil, err
+	}
+	if err := s.countReviews(ctx, sessionID); err != nil {
+		slog.Warn("Could not add line counts to saved reviews", "session", sessionID, "error", err)
+	}
+	if paged, ok := s.q.(pagedTreeStorage); ok {
+		dbMessages, err := paged.ListTreeMessagesUpTo(ctx, sessionID, headMessageID)
+		if err != nil {
+			return nil, err
+		}
+		messages := make([]Message, len(dbMessages))
+		for i, dbMessage := range dbMessages {
+			messages[i], err = s.fromDBItem(dbMessage)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return messages, nil
+	}
+	msgs, err := s.List(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	idx := slices.IndexFunc(msgs, func(m Message) bool { return m.ID == headMessageID })
+	if idx < 0 {
+		return nil, nil
+	}
+	return msgs[:idx+1], nil
+}
+
+func (s *service) HasUnresolvedToolCall(ctx context.Context, sessionID string) (bool, error) {
+	if paged, ok := s.q.(pagedTreeStorage); ok {
+		return paged.HasUnresolvedTreeToolCall(ctx, sessionID)
+	}
+	return true, nil
+}
+
 func (s *service) ListUserMessages(ctx context.Context, sessionID string) ([]Message, error) {
+	if paged, ok := s.q.(pagedTreeStorage); ok {
+		dbMessages, err := paged.ListTreeUserMessages(ctx, sessionID, 200)
+		if err != nil {
+			return nil, err
+		}
+		users := make([]Message, len(dbMessages))
+		for i, dbMessage := range dbMessages {
+			users[i], err = s.fromDBItem(dbMessage)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return users, nil
+	}
 	messages, err := s.List(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -355,6 +473,13 @@ func (s *service) ListAllUserMessages(ctx context.Context) ([]Message, error) {
 }
 
 func (s *service) GetLastAssistantMessage(ctx context.Context, sessionID string) (Message, error) {
+	if paged, ok := s.q.(pagedTreeStorage); ok {
+		dbMessage, err := paged.GetLastTreeAssistantMessage(ctx, sessionID)
+		if err != nil {
+			return Message{}, err
+		}
+		return s.fromDBItem(dbMessage)
+	}
 	messages, err := s.List(ctx, sessionID)
 	if err != nil {
 		return Message{}, err

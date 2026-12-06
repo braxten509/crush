@@ -25,10 +25,11 @@ func Resources() iter.Seq2[string, []*Resource] {
 
 // ListResources returns the current resources for an MCP server.
 func ListResources(ctx context.Context, cfg *config.ConfigStore, name string) ([]*Resource, error) {
-	session, err := getOrRenewClient(ctx, cfg, name)
+	session, release, err := leaseOrRenewClient(ctx, cfg, name)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 
 	resources, err := getResources(ctx, session)
 	if err != nil {
@@ -44,10 +45,11 @@ func ListResources(ctx context.Context, cfg *config.ConfigStore, name string) ([
 
 // ReadResource reads the contents of a resource from an MCP server.
 func ReadResource(ctx context.Context, cfg *config.ConfigStore, name, uri string) ([]*ResourceContents, error) {
-	session, err := getOrRenewClient(ctx, cfg, name)
+	session, release, err := leaseOrRenewClient(ctx, cfg, name)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	result, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
 	if err != nil {
 		return nil, err

@@ -80,6 +80,44 @@ func (b *Backend) ListSessionMessages(ctx context.Context, workspaceID, sessionI
 	return o.ListMessages(ctx, sessionID)
 }
 
+// ListSessionMessagesPage returns a requested page of messages without loading
+// older history from SQLite. When before is empty and an idle session's newest
+// page still has an unsettled tool call from a dead process, it falls back to
+// the full settled read so crash recovery runs under the session lock.
+func (b *Backend) ListSessionMessagesPage(ctx context.Context, workspaceID, sessionID string, last int, before string) ([]message.Message, bool, error) {
+	if last <= 0 && before == "" {
+		msgs, err := b.ListSessionMessages(ctx, workspaceID, sessionID)
+		return msgs, false, err
+	}
+	o, err := b.ops(workspaceID)
+	if err != nil {
+		return nil, false, err
+	}
+	paged, ok := o.App.Messages.(message.PagedService)
+	if !ok {
+		msgs, err := o.ListMessages(ctx, sessionID)
+		return msgs, false, err
+	}
+	if err := o.checkReadable(ctx, sessionID); err != nil {
+		return nil, false, err
+	}
+	if err := o.App.Messages.FlushAll(ctx); err != nil {
+		return nil, false, err
+	}
+	msgs, err := paged.ListPage(ctx, sessionID, last, before)
+	if err != nil {
+		return nil, false, err
+	}
+	if o.App.AgentCoordinator != nil && !o.App.AgentCoordinator.IsSessionBusy(sessionID) {
+		unresolved, uerr := paged.HasUnresolvedToolCall(ctx, sessionID)
+		if uerr != nil || unresolved {
+			full, err := o.ListMessages(ctx, sessionID)
+			return full, false, err
+		}
+	}
+	return msgs, true, nil
+}
+
 // ListSessionHistory returns the history items for a session.
 func (b *Backend) ListSessionHistory(ctx context.Context, workspaceID, sessionID string) ([]history.File, error) {
 	o, err := b.ops(workspaceID)

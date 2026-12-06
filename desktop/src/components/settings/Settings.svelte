@@ -41,7 +41,7 @@
   } from "../../lib/settings/store.svelte.js";
   import { chooseAppearance, chosenTheme, theme } from "../../lib/themes/current.svelte.js";
   import { notify, panelSetting } from "../../lib/stores/ui.svelte.js";
-  import { accountMeters, setAccountMeters } from "../../lib/stores/accountmeters.svelte.js";
+  import { accountMeters, setAccountMeters, setProviderTotals } from "../../lib/stores/accountmeters.svelte.js";
   import CompactionModel from "./CompactionModel.svelte";
   import FallbackOrder from "./FallbackOrder.svelte";
   import ProviderAccounts from "./ProviderAccounts.svelte";
@@ -179,6 +179,10 @@
     <div class="row">
       <span class="name">Show every account's usage</span>
       <button type="button" class="switch" role="switch" aria-checked={accountMeters.on} aria-label="Show every account's usage" onclick={() => setAccountMeters(!accountMeters.on)}></button>
+    </div>
+    <div class="row">
+      <span class="name">Show combined usage by provider</span>
+      <button type="button" class="switch" role="switch" aria-checked={accountMeters.totalsOn} aria-label="Show combined usage by provider" onclick={() => setProviderTotals(!accountMeters.totalsOn)}></button>
     </div>
   {/if}
   {#if section === "typing"}

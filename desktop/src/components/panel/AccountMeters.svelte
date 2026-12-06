@@ -14,7 +14,7 @@
   import { AGY } from "../../lib/fallback/blocks.js";
   import { fallback } from "../../lib/fallback/store.svelte.js";
   import { modelData } from "../../lib/models/store.svelte.js";
-  import { SPANS, accountGroups, accountMeters, setInUse } from "../../lib/stores/accountmeters.svelte.js";
+  import { SPANS, accountGroups, accountMeters, providerTotals, setInUse, visibleSpanIndices } from "../../lib/stores/accountmeters.svelte.js";
   import { limits } from "../../lib/stores/limits.svelte.js";
   import { ws } from "../../lib/stores/workspace.svelte.js";
   import { agentNow } from "./panel.svelte.js";
@@ -23,6 +23,18 @@
   const inUse = $derived({ kind: limitKind(agentNow(), ws.providers) ?? "", account: agentNow()?.model_cfg?.account ?? "" });
   // Its sign-in is read every minute (accountmeters.svelte.js).
   $effect(() => setInUse(inUse.kind, inUse.account));
+
+  const totals = $derived(
+    accountMeters.totalsOn
+      ? providerTotals({
+          accounts: fallback.accounts,
+          byKind: limits.byKind,
+          fallbackOrder: fallback.order,
+          providers: ws.providers,
+          cliSignedIn: cliState.loaded ? cliState.providers : null,
+        })
+      : [],
+  );
 
   const groups = $derived(
     accountMeters.on
@@ -35,6 +47,8 @@
         })
       : [],
   );
+
+  const spanIds = $derived(visibleSpanIndices(groups, totals));
 
   const NOTE = { checking: "checking…", "signed-out": "signed out", error: "can't read" };
 </script>
@@ -50,11 +64,38 @@
   </span>
 {/snippet}
 
-{#if groups.length > 0}
-  <section class="panel-section accounts" data-section="accounts" aria-label="Accounts" style:--spans={SPANS.length}>
+{#if totals.length > 0}
+  <section class="panel-section totals-box" data-section="provider-totals" data-spans={spanIds.length} aria-label="Totals" style:--spans={spanIds.length}>
     <h2 class="head">
-      <span class="label"></span>
-      {#each SPANS as span (span)}<span class="col">{span}</span>{/each}
+      <span class="label col">Totals</span>
+      {#each spanIds as at (at)}<span class="col" data-span={SPANS[at]}>{SPANS[at]}</span>{/each}
+    </h2>
+    {#each totals as total (total.kind)}
+      <div class="total-group" data-provider-total={total.kind}>
+        <div class="row" class:idle={total.state === "idle"}>
+          <span class="name"><span class="text">{total.name}</span></span>
+          {#if NOTE[total.state]}
+            <span class="wide">{NOTE[total.state]}</span>
+          {:else}
+            {#each spanIds as at (at)}{@render amount(total.parts[at])}{/each}
+          {/if}
+        </div>
+        {#each total.families as family (family.name)}
+          <div class="row family" class:idle={total.state === "idle"} data-total-family={family.name}>
+            <span class="name"><span class="text">{family.name}</span></span>
+            {#each spanIds as at (at)}{@render amount(family.parts[at])}{/each}
+          </div>
+        {/each}
+      </div>
+    {/each}
+  </section>
+{/if}
+
+{#if groups.length > 0}
+  <section class="panel-section accounts" data-section="accounts" data-spans={spanIds.length} aria-label="Accounts" style:--spans={spanIds.length}>
+    <h2 class="head">
+      <span class="label" class:col={totals.length > 0}>{totals.length > 0 ? "Accounts" : ""}</span>
+      {#each spanIds as at (at)}<span class="col" data-span={SPANS[at]}>{SPANS[at]}</span>{/each}
     </h2>
     {#each groups as group (group.kind)}
       <div class="group" data-kind={group.kind}>
@@ -67,13 +108,13 @@
             {#if NOTE[row.state]}
               <span class="wide">{NOTE[row.state]}</span>
             {:else}
-              {#each row.parts as part, at (at)}{@render amount(part)}{/each}
+              {#each spanIds as at (at)}{@render amount(row.parts[at])}{/each}
             {/if}
           </div>
           {#each row.families as family (family.name)}
             <div class="row family" class:idle={row.state === "idle"} data-family={family.name}>
               <span class="name"><span class="text">{family.name}</span></span>
-              {#each family.parts as part, at (at)}{@render amount(part)}{/each}
+              {#each spanIds as at (at)}{@render amount(family.parts[at])}{/each}
             </div>
           {/each}
         {/each}
@@ -86,10 +127,39 @@
   .accounts {
     margin-bottom: calc(22 * var(--px));
   }
+  /* Framed provider-totals box: bleeds symmetrically into the panel gutters so
+     every name, column heading, bar, and percent lines up exactly with the
+     Accounts list below. */
+  .totals-box {
+    margin: 0 calc(-10 * var(--px) - 1px);
+    padding: calc(10 * var(--px)) calc(10 * var(--px)) calc(11 * var(--px));
+    background: var(--band);
+    border: 1px solid var(--rule-faint);
+  }
+  .total-group {
+    padding: calc(4 * var(--px)) 0;
+    border-top: 1px solid var(--rule-faint);
+  }
+  .total-group:first-of-type {
+    border-top: 0;
+    padding-top: calc(2 * var(--px));
+  }
+  .total-group:last-of-type {
+    padding-bottom: 0;
+  }
+  .totals-box .bar {
+    background: var(--paper);
+  }
+  .panel-section {
+    --col-w: calc(78 * var(--px));
+  }
+  .panel-section[data-spans="2"] {
+    --col-w: calc(102 * var(--px));
+  }
   .head,
   .row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) repeat(var(--spans), calc(78 * var(--px)));
+    grid-template-columns: minmax(0, 1fr) repeat(var(--spans), var(--col-w));
     column-gap: calc(10 * var(--px));
     align-items: center;
   }

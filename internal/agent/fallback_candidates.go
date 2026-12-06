@@ -34,16 +34,23 @@ func (r fallbackRoute) first(b config.FallbackBlock) fallbackRoute {
 	return r
 }
 
+func hasOwnFallbackList(settings config.FallbackOrder, provider, model string) bool {
+	return slices.ContainsFunc(settings.Lists, func(l config.FallbackList) bool {
+		return l.Provider == provider && l.Model == model && len(l.Blocks) > 0
+	})
+}
+
 func (c *coordinator) fallbackRoute(start, cur config.SelectedModel, parent *string) fallbackRoute {
 	cfg := c.cfg.Config()
 	var r fallbackRoute
 	kind := c.providerKind(cur.Provider)
-	var same, sameModel bool
+	var same, sameModel, hasFallback bool
 	if cfg.Options != nil && cfg.Options.Fallback != nil {
 		settings := cfg.Options.Fallback
 		provider, model := fallback.Chosen(start)
 		if settings.On {
 			r.FallbackOrder = fallback.Keep(fallback.For(*settings, provider, model), c.providerKind, cur, provider, model)
+			hasFallback = hasOwnFallbackList(*settings, provider, model) || fallback.Position(r.FallbackOrder, c.providerKind, cur) >= 0
 		}
 		sameModel = cfg.Options.FallbackSameModel
 		if sameModel && len(r.Blocks) > 0 {
@@ -63,11 +70,14 @@ func (c *coordinator) fallbackRoute(start, cur config.SelectedModel, parent *str
 			}
 			r.Blocks = kept
 		}
-		same = settings.AccountsFirst && config.HasAccounts(kind) && len(cfg.Accounts(kind)) > 0
+		same = !hasFallback && settings.AccountsFirst && config.HasAccounts(kind) && len(cfg.Accounts(kind)) > 0
+	}
+	if hasFallback {
+		parent = nil
 	}
 	r.saved = len(r.Blocks)
 	r.at = fallback.Position(r.FallbackOrder, c.providerKind, cur)
-	if !same && parent == nil && !(sameModel && r.saved > 0 && r.at < 0) {
+	if !same && parent == nil && !((sameModel || hasFallback) && r.saved > 0 && r.at < 0) {
 		return r
 	}
 	r.Blocks = slices.Clone(r.Blocks)

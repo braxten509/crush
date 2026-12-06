@@ -8,7 +8,7 @@ vi.mock("../engine/commands.js", () => ({ sign_in_run: vi.fn() }));
 import { signedOutCLIs } from "../accounts/clis.js";
 import { cliState } from "../accounts/state.svelte.js";
 import { buildGroups } from "../models/groups.js";
-import { accountGroups, accountMeters, accountPollConnected, checkingKinds, listedKinds } from "./accountmeters.svelte.js";
+import { accountGroups, accountMeters, accountPollConnected, checkingKinds, listedKinds, providerTotals, visibleSpanIndices } from "./accountmeters.svelte.js";
 import { fallback } from "../fallback/store.svelte.js";
 import { limits } from "./limits.svelte.js";
 
@@ -154,6 +154,98 @@ describe("account meters", () => {
     expect(picker.items.map((item) => item.provider.id)).toEqual(["claude-code", "opencode-zen-cli"]);
     expect(picker.prunedRecent).toBeNull();
   });
+
+  it("totals signed-in accounts per provider out of 100%, including model groups and smallest fallback hold-back", () => {
+    const logins = [
+      { id: "", kind: "claude-code", name: "Claude 1", signed_in: true },
+      { id: "c2", kind: "claude-code", name: "Claude 2", signed_in: true },
+      { id: "c3", kind: "claude-code", name: "Claude 3", signed_in: true },
+      { id: "", kind: "agy-cli", name: "Agy 1", signed_in: true },
+      { id: "a2", kind: "agy-cli", name: "Agy 2", signed_in: true },
+    ];
+    const byKind = {
+      "claude-code": reading("claude-code", "", 100, 9), // 0% 5h, 91% week
+      "claude-code#c2": reading("claude-code", "c2", 100, 79), // 0% 5h, 21% week
+      "claude-code#c3": reading("claude-code", "c3", 48, 32), // 52% 5h, 68% week
+      "agy-cli": {
+        kind: "agy-cli", account: "", state: "ready", read_at: "2026-10-21T11:59:00Z",
+        windows: [
+          { name: "5h", used: 0, model: "Gemini" },
+          { name: "Weekly", used: 20, model: "Gemini" },
+          { name: "5h", used: 0, model: "Claude Opus" },
+          { name: "Weekly", used: 100, model: "Claude Opus" },
+          { name: "5h", used: 0, model: "Claude Sonnet" },
+          { name: "Weekly", used: 100, model: "Claude Sonnet" },
+        ],
+      },
+      "agy-cli#a2": {
+        kind: "agy-cli", account: "a2", state: "ready", read_at: "2026-10-21T11:59:00Z",
+        windows: [
+          { name: "5h", used: 40, model: "Gemini" },
+          { name: "Weekly", used: 0, model: "Gemini" },
+          { name: "5h", used: 60, model: "Claude Opus" },
+          { name: "Weekly", used: 50, model: "Claude Opus" },
+          { name: "5h", used: 60, model: "Claude Sonnet" },
+          { name: "Weekly", used: 50, model: "Claude Sonnet" },
+        ],
+      },
+    };
+    const providers = [
+      { id: "claude-code", type: "claude-code" },
+      { id: "agy-cli", type: "agy-cli" },
+    ];
+    // Without fallback order: Claude 5h = 52/300 = 17%, Week = 180/300 = 60%.
+    const plain = providerTotals({ accounts: logins, byKind, providers, now });
+    expect(plain[0].parts.map((p) => p?.left ?? null)).toEqual([17, 60, null]);
+    expect(plain[1].parts.map((p) => p?.left ?? null)).toEqual([80, 90, null]);
+    expect(plain[1].families.map((f) => [f.name, f.parts.map((p) => p?.left ?? null)])).toEqual([["Claude", [70, 25, null]]]);
+
+    // With fallback order on:
+    // - Claude 1 has 65% used (35% reserve) in one list and 0 (no stop) in another -> smallest = 0% reserve.
+    // - Claude 3 has 65% used (35% reserve) in one list and 80% used (20% reserve) in another -> smallest = 20% reserve.
+    //   Claude 5h usable: (0 + 0 + (52-20)) / (100 + 100 + 80) = 32 / 280 = 11%.
+    //   Claude Week usable: (91 + 21 + (68-20)) / 280 = 160 / 280 = 57%.
+    // - Agy 1 Claude Sonnet stops at 65% used (35% reserve), leaving Gemini untouched:
+    //   Agy Gemini stays 80% / 90%; Agy Claude 5h = ((100-35) + 40) / (65 + 100) = 105/165 = 64%.
+    const fallbackOrder = {
+      on: true,
+      blocks: [
+        { type: "use", provider: "claude-code", model: "opus", account: "", move_at_percent: 65 },
+        { type: "use", provider: "claude-code", model: "opus", account: "c3", move_at_percent: 65 },
+        { type: "use", provider: "agy-cli", model: "claude-sonnet-5-5", account: "", move_at_percent: 65 },
+      ],
+      lists: [
+        {
+          provider: "claude-code",
+          model: "sonnet",
+          blocks: [
+            { type: "use", provider: "claude-code", model: "sonnet", account: "" },
+            { type: "use", provider: "claude-code", model: "sonnet", account: "c3", move_at_percent: 80 },
+          ],
+        },
+      ],
+    };
+    const withFallback = providerTotals({ accounts: logins, byKind, fallbackOrder, providers, now });
+    expect(withFallback[0].parts.map((p) => p?.left ?? null)).toEqual([11, 57, null]);
+    expect(withFallback[1].parts.map((p) => p?.left ?? null)).toEqual([80, 90, null]);
+    expect(withFallback[1].families.map((f) => [f.name, f.parts.map((p) => p?.left ?? null)])).toEqual([["Claude", [64, 30, null]]]);
+  });
+
+  it("hides Month when no provider reports one and shows it when any provider does", () => {
+    const byKind = { "claude-code": reading("claude-code", "", 20, 40) };
+    const groups = accountGroups({ accounts: accounts.slice(0, 1), byKind, now });
+    const totals = providerTotals({ accounts: accounts.slice(0, 1), byKind, now });
+    expect(visibleSpanIndices(groups, totals)).toEqual([0, 1]);
+
+    const withMonth = {
+      ...byKind,
+      "opencode-cli": { kind: "opencode-cli", state: "ready", read_at: "2026-10-21T11:59:00Z", windows: [{ name: "Monthly", used: 30 }] },
+    };
+    const groupsWithMonth = accountGroups({ accounts: accounts.slice(0, 1), byKind: withMonth, now });
+    const totalsWithMonth = providerTotals({ accounts: accounts.slice(0, 1), byKind: withMonth, now });
+    expect(visibleSpanIndices(groupsWithMonth, [])).toEqual([0, 1, 2]);
+    expect(visibleSpanIndices([], totalsWithMonth)).toEqual([0, 1, 2]);
+  });
 });
 
 describe("the account meter timer", () => {
@@ -175,7 +267,16 @@ describe("the account meter timer", () => {
   afterEach(() => {
     accountPollConnected(false);
     accountMeters.on = false;
+    accountMeters.totalsOn = false;
     vi.useRealTimers();
+  });
+
+  it("polls usage when only provider totals is turned on", async () => {
+    accountMeters.on = false;
+    accountMeters.totalsOn = true;
+    accountPollConnected(true);
+    await Promise.resolve();
+    expect(calls.refreshLimits).toHaveBeenCalledWith("claude-code", expect.anything());
   });
 
   it("asks again for a Claude account still checking after three minutes", async () => {

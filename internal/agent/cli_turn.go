@@ -171,8 +171,19 @@ func (a *sessionAgent) cliStream(m *cliagent.Model, call SessionAgentCall, hando
 		if fork != nil {
 			// The fork starts from the source's session; that session itself
 			// is never resumed in place.
-			turn.Resume, turn.Fork = "", &fork.point
+			point := fork.point
+			turn.Resume, turn.Fork = "", &point
 		}
+		// Release the full chat history before running the CLI turn so long
+		// turns do not pin tens or hundreds of megabytes on the Go heap.
+		// Keep only the last pre-turn message ID so a rare resume/fork retry
+		// can reload the exact same pre-turn history slice.
+		historyCutoffID := ""
+		if len(handoff.history) > 0 {
+			historyCutoffID = handoff.history[len(handoff.history)-1].ID
+		}
+		handoff.history = nil
+		fork = nil
 		// The link is saved the moment the native session has a name, so a
 		// lock finds the CLI's copy even when the turn is stopped at once.
 		s.onNative = func(native string) {
@@ -196,7 +207,37 @@ func (a *sessionAgent) cliStream(m *cliagent.Model, call SessionAgentCall, hando
 				slog.Warn("Agent CLI could not resume its session; starting fresh", "cli", m.Kind, "session", resume)
 			}
 			turn.Fork = nil
+			var retryHistory []message.Message
+			if historyCutoffID != "" {
+				var reloaded []message.Message
+				var histErr error
+				if paged, ok := a.messages.(message.PagedService); ok {
+					reloaded, histErr = paged.ListUpTo(ctx, call.SessionID, historyCutoffID)
+					if histErr == nil {
+						reloaded = withoutPendingQuestions(reloaded)
+					}
+				} else {
+					reloaded, histErr = a.activeHistory(ctx, call.SessionID)
+					if histErr == nil {
+						if idx := slices.IndexFunc(reloaded, func(msg message.Message) bool { return msg.ID == historyCutoffID }); idx >= 0 {
+							reloaded = reloaded[:idx+1]
+						} else {
+							reloaded = nil
+						}
+					}
+				}
+				if histErr != nil {
+					return nil, histErr
+				}
+				if len(reloaded) == 0 {
+					return nil, fmt.Errorf("cannot retry CLI turn: pre-turn history cutoff %s is no longer available", historyCutoffID)
+				}
+				retryHistory = reloaded
+			}
+			handoff.history = retryHistory
 			turn.Prompt, turn.Resume, err = handoff.forCLI(cliagent.Link{}, prompt)
+			handoff.history = nil
+			retryHistory = nil
 			if err != nil {
 				return nil, err
 			}
@@ -327,8 +368,18 @@ func (a *sessionAgent) cliSummarize(ctx context.Context, m *cliagent.Model, sess
 }
 
 func (a *sessionAgent) saveCLILink(ctx context.Context, m *cliagent.Model, sessionID, native string, tasks bool, taskInstructionsHash string) {
-	msgs, err := a.messages.List(ctx, sessionID)
-	msgs = withoutPendingQuestions(msgs)
+	var (
+		msgs []message.Message
+		err  error
+	)
+	if paged, ok := a.messages.(message.PagedService); ok {
+		msgs, err = paged.ListPage(ctx, sessionID, 16, "")
+		msgs = withoutPendingQuestions(msgs)
+	}
+	if err == nil && len(msgs) == 0 {
+		msgs, err = a.messages.List(ctx, sessionID)
+		msgs = withoutPendingQuestions(msgs)
+	}
 	if err != nil || len(msgs) == 0 {
 		return
 	}

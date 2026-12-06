@@ -41,6 +41,7 @@ func lifecycleErrors() []apiError {
 		{Match: is(backend.ErrProtocolMismatch), Status: http.StatusUpgradeRequired, Code: "protocol_mismatch"},
 		{Match: is(backend.ErrWrongProject), Status: http.StatusConflict, Code: "wrong_project"},
 		{Match: is(backend.ErrChannelOptInMismatch), Status: http.StatusConflict, Code: "channel_mismatch"},
+		{Match: is(backend.ErrWorkspaceBusy), Status: http.StatusConflict, Code: "workspace_busy"},
 		{Match: is(db.ErrDataDirLocked), Status: http.StatusLocked, Code: "project_locked"},
 	}
 }

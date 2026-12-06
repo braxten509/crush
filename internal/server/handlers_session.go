@@ -256,12 +256,16 @@ func (c *controllerV1) getSessionHistory(r *http.Request, _ rpc.Empty) ([]proto.
 // than that message (a long chat opens with its newest part first and
 // reads older pages as it scrolls up).
 func (c *controllerV1) getSessionMessages(r *http.Request, _ rpc.Empty) ([]proto.Message, error) {
-	messages, err := c.backend.ListSessionMessages(r.Context(), r.PathValue("id"), r.PathValue("sid"))
+	last, _ := strconv.Atoi(r.URL.Query().Get("last"))
+	before := r.URL.Query().Get("before")
+	messages, alreadyPaged, err := c.backend.ListSessionMessagesPage(r.Context(), r.PathValue("id"), r.PathValue("sid"), last, before)
 	if err != nil {
 		return nil, err
 	}
-	last, _ := strconv.Atoi(r.URL.Query().Get("last"))
-	return proto.MessagesFromDomain(pageMessages(messages, last, r.URL.Query().Get("before"))), nil
+	if !alreadyPaged {
+		messages = pageMessages(messages, last, before)
+	}
+	return proto.MessagesFromDomain(messages), nil
 }
 
 // pageMessages cuts msgs (oldest first) to those before the message with ID

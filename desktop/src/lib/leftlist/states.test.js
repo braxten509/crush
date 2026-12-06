@@ -5,12 +5,13 @@ const h = vi.hoisted(() => ({
   open: { list: [{ id: "chat", dir: "/project" }] },
   read: vi.fn(), upsert: vi.fn(),
 }));
-vi.mock("../engine/api.js", () => ({ api: { getSession: h.read } }));
+vi.mock("../engine/api.js", () => ({ api: { getSession: h.read }, onInterrupt: vi.fn(), onSend: vi.fn(), uuid: vi.fn() }));
 vi.mock("../stores/connection.svelte.js", () => ({ conn: h.conn, inFolder: (dir) => dir === "/project" }));
 vi.mock("../stores/openchats.svelte.js", () => ({ openChats: h.open }));
 vi.mock("../stores/sessions.svelte.js", () => ({
   sessions: { byId: { chat: { id: "chat" } }, order: ["chat"] },
   busy: () => false, readStart: () => 1, rootOf: (id) => id, upsertSession: h.upsert,
+  onLockChange: vi.fn(),
 }));
 
 beforeEach(() => {

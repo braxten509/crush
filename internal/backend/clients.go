@@ -1,7 +1,9 @@
 package backend
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -92,7 +94,19 @@ func (b *Backend) admitLocked(clientID string) error {
 // for workspaces the client was last on run after b.mu is released and
 // re-check under both locks.
 func (b *Backend) RetireClient(clientID string) error {
-	return b.retire(clientID, false, false)
+	return b.retire(clientID, false, false, false)
+}
+
+// ErrWorkspaceBusy is returned by RetireClientIfIdle when any workspace the
+// client belongs to still has running work, leaving the client's claims intact.
+var ErrWorkspaceBusy = errors.New("workspace has running work")
+
+// RetireClientIfIdle atomically retires clientID only when every workspace it
+// belongs to is idle (no busy chats, helpers, waiting chats, or live shares).
+// If any workspace is busy it leaves clientID attached and returns
+// ErrWorkspaceBusy so callers keep tracking and controlling that work.
+func (b *Backend) RetireClientIfIdle(clientID string) error {
+	return b.retire(clientID, true, false, true)
 }
 
 // RetireClientKeepWork retires clientID like [Backend.RetireClient], but a
@@ -101,7 +115,7 @@ func (b *Backend) RetireClient(clientID string) error {
 // open: the desktop left the folder for another one, and that folder's
 // chats keep working (owner, 2026-10-21). See [Backend.linger].
 func (b *Backend) RetireClientKeepWork(clientID string) error {
-	return b.retire(clientID, true, false)
+	return b.retire(clientID, true, false, false)
 }
 
 // RetireClientKeepWorkAlone is [Backend.RetireClientKeepWork] for the
@@ -109,15 +123,69 @@ func (b *Backend) RetireClientKeepWork(clientID string) error {
 // app is open any more ("Close window only", owner 2026-10-27), and each
 // closes once its work ends, so the engine still idles out.
 func (b *Backend) RetireClientKeepWorkAlone(clientID string) error {
-	return b.retire(clientID, true, true)
+	return b.retire(clientID, true, true, false)
 }
 
-func (b *Backend) retire(clientID string, keepWork, alone bool) error {
+func (b *Backend) retire(clientID string, keepWork, alone, ifIdle bool) error {
 	if _, err := validateClientID(clientID); err != nil {
 		return err
 	}
 
 	b.mu.Lock()
+	if ifIdle {
+		working := b.workRunning
+		if working == nil {
+			working = workspaceWorking
+		}
+		type attachedWS struct {
+			ws         *Workspace
+			lastClient bool
+		}
+		var attached []attachedWS
+		for _, ws := range b.workspaces.Seq2() {
+			ws.clientsMu.Lock()
+			_, ok := ws.clients[clientID]
+			last := ok && len(ws.clients) == 1
+			ws.clientsMu.Unlock()
+			if ok {
+				attached = append(attached, attachedWS{ws: ws, lastClient: last})
+			}
+		}
+		slices.SortFunc(attached, func(a, b attachedWS) int {
+			return cmp.Compare(a.ws.ID, b.ws.ID)
+		})
+		for _, item := range attached {
+			item.ws.runMu.Lock()
+		}
+		busy := false
+		for _, item := range attached {
+			if item.ws.activeRuns > 0 || working(item.ws) {
+				busy = true
+				break
+			}
+		}
+		if busy {
+			for i := len(attached) - 1; i >= 0; i-- {
+				attached[i].ws.runMu.Unlock()
+			}
+			b.mu.Unlock()
+			return ErrWorkspaceBusy
+		}
+		// Close any workspace where clientID is the last client while still
+		// holding runMu so no concurrent SendMessage/shareSummarize can start
+		// work after the idle check succeeds.
+		for _, item := range attached {
+			if item.lastClient {
+				item.ws.closing = true
+			}
+		}
+		for i := len(attached) - 1; i >= 0; i-- {
+			attached[i].ws.runMu.Unlock()
+		}
+		// Already confirmed idle and closing for orphaned workspaces; tear down
+		// directly rather than lingering.
+		keepWork = false
+	}
 	if b.retired == nil {
 		b.retired = make(map[string]struct{})
 	}

@@ -22,6 +22,12 @@ pub struct Reply {
     pub body: serde_json::Value,
 }
 
+/// Raw HTTP reply bytes before JSON tree decoding.
+pub struct RawReply {
+    pub status: u16,
+    pub body: Bytes,
+}
+
 /// The task that drives one call's connection. Dropping it (the call ended,
 /// or was itself stopped) aborts the task, which closes the socket: that is
 /// how the engine learns a request was given up (1.2.4).
@@ -57,7 +63,23 @@ impl EngineHttp {
         body: Option<&serde_json::Value>,
         limit: Option<std::time::Duration>,
     ) -> AppResult<Reply> {
-        let exchange = self.exchange(method, path_and_query, body);
+        let raw = self.call_raw(method, path_and_query, body, limit).await?;
+        Ok(Reply {
+            status: raw.status,
+            body: json_body(&raw.body)?,
+        })
+    }
+
+    /// Same as `call`, returning raw response bytes without building a
+    /// serde_json::Value tree.
+    pub async fn call_raw(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        body: Option<&serde_json::Value>,
+        limit: Option<std::time::Duration>,
+    ) -> AppResult<RawReply> {
+        let exchange = self.exchange_raw(method, path_and_query, body);
         match limit {
             None => exchange.await,
             Some(limit) => match tokio::time::timeout(limit, exchange).await {
@@ -71,7 +93,7 @@ impl EngineHttp {
         }
     }
 
-    async fn exchange(&self, method: &str, target: &str, body: Option<&serde_json::Value>) -> AppResult<Reply> {
+    async fn exchange_raw(&self, method: &str, target: &str, body: Option<&serde_json::Value>) -> AppResult<RawReply> {
         let request = request(method, target, body)?;
         let (mut sender, _conn) = self.connect().await?;
         let response = sender.send_request(request).await.map_err(transport)?;
@@ -80,10 +102,7 @@ impl EngineHttp {
         if !(200..300).contains(&status) {
             return Err(AppError::from_engine(status, &bytes));
         }
-        Ok(Reply {
-            status,
-            body: json_body(&bytes)?,
-        })
+        Ok(RawReply { status, body: bytes })
     }
 
     /// Opens a GET and returns the response body as a stream of raw byte chunks. Err on non-200.
@@ -167,12 +186,32 @@ fn request(method: &str, target: &str, body: Option<&serde_json::Value>) -> AppR
         .map_err(|e| AppError::new("bad_request", format!("cannot send {target}: {e}")))
 }
 
-fn json_body(bytes: &[u8]) -> AppResult<serde_json::Value> {
+pub(crate) fn json_body(bytes: &[u8]) -> AppResult<serde_json::Value> {
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(serde_json::Value::Null);
     }
     serde_json::from_slice(bytes)
         .map_err(|_| AppError::new("internal", "The Crush engine sent an answer that is not JSON."))
+}
+
+/// Validates JSON bytes with zero DOM allocations and returns a single-line
+/// JSON string when the payload contains no line breaks, or None when it must
+/// be compacted through `serde_json::Value` to stay on one JSONL line.
+pub(crate) fn validate_compact_json(bytes: &[u8]) -> AppResult<Option<String>> {
+    let start = bytes.iter().position(|b| !b.is_ascii_whitespace());
+    let Some(start) = start else {
+        return Ok(Some("null".to_string()));
+    };
+    let end = bytes.iter().rposition(|b| !b.is_ascii_whitespace()).map_or(start, |i| i + 1);
+    let trimmed = &bytes[start..end];
+    serde_json::from_slice::<serde::de::IgnoredAny>(trimmed)
+        .map_err(|_| AppError::new("internal", "The Crush engine sent an answer that is not JSON."))?;
+    if trimmed.contains(&b'\n') || trimmed.contains(&b'\r') {
+        return Ok(None);
+    }
+    let text = std::str::from_utf8(trimmed)
+        .map_err(|_| AppError::new("internal", "The Crush engine sent an answer that is not JSON."))?;
+    Ok(Some(text.to_string()))
 }
 
 /// The socket broke after the request went out: the engine may or may not
@@ -613,5 +652,13 @@ mod tests {
             fake.end_streams();
             assert!(stream.next_chunk().await.is_none(), "the end of the stream");
         });
+    }
+
+    #[test]
+    fn validate_compact_json_handles_single_multiline_and_invalid() {
+        assert_eq!(validate_compact_json(b"   \n").unwrap(), Some("null".to_string()));
+        assert_eq!(validate_compact_json(b" {\"ok\":true}\n").unwrap(), Some("{\"ok\":true}".to_string()));
+        assert_eq!(validate_compact_json(b"{\n  \"ok\": true\n}\n").unwrap(), None);
+        assert!(validate_compact_json(b"{not json").is_err());
     }
 }

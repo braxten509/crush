@@ -138,18 +138,33 @@ func reconcileOnce(ctx context.Context, cfg *config.ConfigStore) {
 			DisableSingle(cfg, name)
 		case reinitStart:
 			m := current[name]
+			lmu := lifecycleLock(name)
+			lmu.Lock()
+			if isLocallyDisabled(name) {
+				lmu.Unlock()
+				slog.Debug("Skipping locally disabled MCP server during reconcile", "name", name)
+				continue
+			}
+			if isLazyDormantStart(cfg, name, m) {
+				lmu.Unlock()
+				slog.Debug("Deferring MCP server initialization until needed", "name", name)
+				continue
+			}
 			if _, exists := states.Get(name); exists {
 				slog.Info("Re-initializing MCP server after config change", "name", name)
 			} else {
 				slog.Info("Initializing new MCP server after config change", "name", name)
 			}
-			// teardown bumps the generation, invalidating any in-flight
-			// attempt for this server. The StateStarting transition records
-			// m as PendingConfig so a subsequent reconcile can tell whether
-			// the attempt now in flight matches the latest config.
-			teardown(name)
+			// Detach under lifecycleLock so the generation bump, eligibility
+			// check, and StateStarting transition are atomic with DisableSingle.
+			oldSess := detachServerLocked(name)
+			gen := currentGen(name)
 			updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
-			goInitClient(ctx, cfg, name, m, nil)
+			lmu.Unlock()
+			if oldSess != nil {
+				closeSession(name, oldSess)
+			}
+			goInitClientWithGen(ctx, cfg, name, m, gen, nil)
 		}
 	}
 }
@@ -158,9 +173,16 @@ func reconcileOnce(ctx context.Context, cfg *config.ConfigStore) {
 // entry. Unlike DisableSingle (which keeps the entry as StateDisabled),
 // this is for servers that no longer exist in config at all.
 func removeServer(name string) {
-	teardown(name)
+	lmu := lifecycleLock(name)
+	lmu.Lock()
+	oldSess := detachServerLocked(name)
 	states.Del(name)
-	gens.Del(name)
+	// Preserve gens[name] monotonically so an older generation-0 attempt can
+	// never publish after removal.
+	lmu.Unlock()
+	if oldSess != nil {
+		closeSession(name, oldSess)
+	}
 }
 
 // mcpConfigEqual reports whether two MCPConfig values are equal, ignoring

@@ -52,7 +52,36 @@ use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const M_ARENA_MAX: libc::c_int = -8;
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+extern "C" {
+    fn mallopt(param: libc::c_int, value: libc::c_int) -> libc::c_int;
+    fn malloc_trim(pad: libc::size_t) -> libc::c_int;
+}
+
+/// Limits glibc per-thread arenas before worker threads start so large chat
+/// replies cannot pin dozens of 64 MB memory pools.
+fn limit_malloc_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: standard glibc mallopt tuning called on main thread before spawning workers.
+    unsafe {
+        let _ = mallopt(M_ARENA_MAX, 2);
+    }
+}
+
+/// Hands freed heap pages back to Linux after large replies.
+pub fn trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: glibc malloc_trim(0) is thread-safe and returns unused arena pages to the OS.
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+}
+
 fn main() {
+    limit_malloc_arenas();
     crash::install();
     // REM-017: a phone launch names itself in CRUSH_REMOTE_LAUNCH. The process
     // starts again with `--launch-id` in its arguments and the variable gone,
@@ -177,11 +206,22 @@ fn handle(app: &AppHandle, message: Value, opened_log: Option<&Path>) {
             let (app, label, cmd) = (app.clone(), text("label"), text("cmd"));
             let args = message.get("args").cloned().unwrap_or(Value::Null);
             async_runtime::spawn(async move {
-                let answer = match dispatch::call(app.clone(), label, cmd, args).await {
-                    Ok(value) => json!({"t": "result", "id": id, "ok": value}),
-                    Err(error) => json!({"t": "result", "id": id, "err": error}),
-                };
-                app.send(&answer);
+                match dispatch::call(app.clone(), label, cmd, args).await {
+                    Ok(dispatch::WireValue::Value(value)) => {
+                        app.send(&json!({"t": "result", "id": id, "ok": value}));
+                    }
+                    Ok(dispatch::WireValue::RawJson(raw)) => {
+                        let large = raw.len() >= 512 * 1024;
+                        app.send_raw_result(id, &raw);
+                        drop(raw);
+                        if large {
+                            trim_heap();
+                        }
+                    }
+                    Err(error) => {
+                        app.send(&json!({"t": "result", "id": id, "err": error}));
+                    }
+                }
             });
         }
         "reply" => {

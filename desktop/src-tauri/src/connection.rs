@@ -16,7 +16,7 @@ use crate::engine_cli::{self, EngineVersion, Ensured, APP_PROTOCOL};
 use crate::error::{AppError, AppResult};
 use crate::sse::LineSplitter;
 use crate::state::{AppState, Launch};
-use crate::uds_http::{ByteStream, EngineHttp, Reply};
+use crate::uds_http::{ByteStream, EngineHttp, RawReply, Reply};
 use crate::{fixture, login_env, windows};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -622,6 +622,9 @@ enum Keep {
     /// 2026-10-27): the work runs on with no app open, and the engine idles
     /// out once it ends.
     Alone,
+    /// Evicting an idle warm/dropped folder: retire only if the workspace is
+    /// still idle in the engine (older engines fall back to keep_work=1).
+    IfIdle,
 }
 
 struct Inner {
@@ -694,6 +697,9 @@ pub struct WindowConn {
     calls: Mutex<HashMap<String, Running>>,
     /// One open at a time per window.
     opening: tokio::sync::Mutex<()>,
+    /// Serializes folder show and leave across symlink/alias paths so a folder
+    /// cannot be shown while its claim is mid-retirement.
+    folder_op: tokio::sync::Mutex<()>,
 }
 
 impl WindowConn {
@@ -725,6 +731,7 @@ impl WindowConn {
             }),
             calls: Mutex::default(),
             opening: tokio::sync::Mutex::new(()),
+            folder_op: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -909,6 +916,7 @@ impl WindowConn {
     /// not keep it joined, then makes it the folder the page reads. Nothing
     /// leaves: the folder it showed before stays joined (owner, 2026-10-22).
     async fn show(self: &Arc<Self>, dir: &str, plan: impl Future<Output = AppResult<Plan>>) -> AppResult<OpenResult> {
+        let _op = self.folder_op.lock().await;
         let resolved = resolve_folder_key(&self.inner().folders, dir);
         {
             let inner = self.inner();
@@ -1009,10 +1017,13 @@ impl WindowConn {
 
     /// Lets a folder go (`engine_leave_folder`): the engine keeps its running
     /// work going (keep_work), and the page drops it. The shown folder stays
-    /// until another one is shown.
+    /// until another one is shown. The folder stays in `inner.folders` until
+    /// retirement succeeds (or the client is already gone) so Rust and the page
+    /// never lose track of an unretired engine claim.
     async fn leave_folder(self: &Arc<Self>, dir: &str) -> AppResult<()> {
-        let (dir, folder) = {
-            let mut inner = self.inner();
+        let _op = self.folder_op.lock().await;
+        let target = {
+            let inner = self.inner();
             let dir = resolve_folder_key(&inner.folders, dir);
             if inner.shown.as_deref() == Some(dir.as_str()) {
                 return Err(AppError::new(
@@ -1020,13 +1031,40 @@ impl WindowConn {
                     "Crush Desktop shows this folder; show another one first.",
                 ));
             }
-            (dir.clone(), inner.folders.remove(&dir))
+            inner
+                .folders
+                .get(&dir)
+                .map(|folder| (dir.clone(), folder.link.http.clone(), folder.client_id.clone()))
         };
-        if let Some(folder) = folder {
-            self.log(&format!("letting {dir} go"));
-            self.retire_keeping(&folder.link.http, &folder.client_id, Keep::WhileAppOpen).await;
-            drop(folder.reader);
+        let Some((dir, http, client_id)) = target else {
+            return Ok(());
+        };
+        self.log(&format!("letting {dir} go"));
+        if let Err(e) = self.retire_keeping_checked(&http, &client_id, Keep::IfIdle).await {
+            if e.code != "not_found" {
+                self.log(&format!("could not leave the engine for {dir}: {} ({})", e.message, e.code));
+                return Err(e);
+            }
         }
+        let removed = {
+            let mut inner = self.inner();
+            if inner.shown.as_deref() == Some(dir.as_str()) {
+                return Err(AppError::new(
+                    "folder_shown",
+                    "Crush Desktop shows this folder; show another one first.",
+                ));
+            }
+            let same_claim = inner
+                .folders
+                .get(&dir)
+                .is_some_and(|folder| folder.client_id == client_id);
+            if same_claim {
+                inner.folders.remove(&dir)
+            } else {
+                None
+            }
+        };
+        drop(removed);
         Ok(())
     }
 
@@ -1341,17 +1379,23 @@ impl WindowConn {
     }
 
     /// keep: whether the engine keeps this folder's running work going after
-    /// this client leaves it (Keep).
+    /// this client leaves it (Keep). Best-effort for window close paths.
     async fn retire_keeping(&self, http: &EngineHttp, client_id: &str, keep: Keep) {
+        if let Err(e) = self.retire_keeping_checked(http, client_id, keep).await {
+            self.log(&format!("could not leave the engine: {} ({})", e.message, e.code));
+        }
+    }
+
+    async fn retire_keeping_checked(&self, http: &EngineHttp, client_id: &str, keep: Keep) -> AppResult<()> {
         let keep = match keep {
             Keep::No => "",
             Keep::WhileAppOpen => "?keep_work=1",
             Keep::Alone => "?keep_work=alone",
+            Keep::IfIdle => "?keep_work=1&if_idle=1",
         };
         let path = format!("/v1/clients/{}{keep}", encode(client_id));
-        if let Err(e) = http.call("DELETE", &path, None, Some(self.tuning.close_limit)).await {
-            self.log(&format!("could not leave the engine: {} ({})", e.message, e.code));
-        }
+        http.call("DELETE", &path, None, Some(self.tuning.close_limit)).await?;
+        Ok(())
     }
 
     /// The close question's "Stop engine" (owner, 2026-10-27): the engine of
@@ -1707,14 +1751,29 @@ impl WindowConn {
         body: Option<Value>,
         call_id: Option<String>,
     ) -> AppResult<Value> {
+        let bytes = self.call_in_raw(dir, method, path, query, body, call_id).await?;
+        crate::uds_http::json_body(&bytes)
+    }
+
+    /// Same as `call_in`, returning raw JSON bytes so routes that need no
+    /// redaction avoid allocating a large `serde_json::Value` tree.
+    async fn call_in_raw(
+        self: &Arc<Self>,
+        dir: Option<&str>,
+        method: &str,
+        path: &str,
+        query: Option<Map<String, Value>>,
+        body: Option<Value>,
+        call_id: Option<String>,
+    ) -> AppResult<bytes::Bytes> {
         let method = method.to_ascii_uppercase();
         let route = Route::find(&method, path)?;
         let (link, client_id, generation, dir) = self.ready_at(dir)?;
         let target = route.target(&link.workspace_id, query.as_ref(), &client_id);
         let started = Instant::now();
         let result = match call_id {
-            None => link.http.call(&method, &target, body.as_ref(), Some(self.tuning.call_limit)).await,
-            Some(id) => self.call_with_id(id, link.http.clone(), method.clone(), target, body).await,
+            None => link.http.call_raw(&method, &target, body.as_ref(), Some(self.tuning.call_limit)).await,
+            Some(id) => self.call_with_id_raw(id, link.http.clone(), method.clone(), target, body).await,
         };
         let took = started.elapsed().as_millis();
         match &result {
@@ -1764,12 +1823,12 @@ impl WindowConn {
     }
 
     /// A call with a `callId`: no time limit, and `abort` stops it until it ends (1.2.4).
-    async fn call_with_id(&self, id: String, http: Arc<EngineHttp>, method: String, target: String, body: Option<Value>) -> AppResult<Reply> {
+    async fn call_with_id_raw(&self, id: String, http: Arc<EngineHttp>, method: String, target: String, body: Option<Value>) -> AppResult<RawReply> {
         let serial = CALL_SERIAL.fetch_add(1, Ordering::Relaxed);
         // Listed before it can run, so `abort` never misses it.
         let task = {
             let mut calls = self.calls.lock().unwrap();
-            let task = crate::host::async_runtime::spawn(async move { http.call(&method, &target, body.as_ref(), None).await });
+            let task = crate::host::async_runtime::spawn(async move { http.call_raw(&method, &target, body.as_ref(), None).await });
             let abort = task.abort_handle();
             if calls.insert(id.clone(), Running { serial, abort }).is_some() {
                 self.log("a call took the id of a call still running; abort now stops the new one");
@@ -2018,6 +2077,24 @@ pub async fn call(
         return Err(not_open());
     };
     conn.call_in(dir, method, path, query, body, call_id).await
+}
+
+/// Same as `call`, returning raw JSON bytes for pass-through routes.
+pub async fn call_raw(
+    app: &crate::host::AppHandle,
+    label: &str,
+    method: &str,
+    path: &str,
+    query: Option<serde_json::Map<String, serde_json::Value>>,
+    body: Option<serde_json::Value>,
+    call_id: Option<String>,
+    dir: Option<&str>,
+) -> AppResult<bytes::Bytes> {
+    let Some(conn) = connection(app, label) else {
+        Route::find(&method.to_ascii_uppercase(), path)?;
+        return Err(not_open());
+    };
+    conn.call_in_raw(dir, method, path, query, body, call_id).await
 }
 
 /// Opens a folder beside the one the window shows (`engine_open_folder`); the

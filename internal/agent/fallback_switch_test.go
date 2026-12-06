@@ -340,7 +340,11 @@ func TestASwitchSkipsAnAccountWithNoRoomLeft(t *testing.T) {
 // A meter failure puts an account behind every confirmed destination. If
 // only that account remains, the quiet probe may accept or reject it.
 func TestUnknownFallbackUsageIsTriedLast(t *testing.T) {
-	blocks := []config.FallbackBlock{useBlock(config.TypeClaudeCode, "", "opus"), useBlock(config.TypeCodexCLI, "", "gpt-5.6-sol")}
+	blocks := []config.FallbackBlock{
+		useBlock(config.TypeClaudeCode, "", "opus"),
+		useBlock(config.TypeClaudeCode, "claude-2", "opus"),
+		useBlock(config.TypeCodexCLI, "", "gpt-5.6-sol"),
+	}
 	for _, worker := range []bool{false, true} {
 		for _, otherUsed := range []float64{0, 100} {
 			t.Run(fmt.Sprintf("worker=%t/other-used=%g", worker, otherUsed), func(t *testing.T) {
@@ -719,4 +723,84 @@ func TestNonInteractiveFallbackSameModel(t *testing.T) {
 	require.Equal(t, string(config.TypeCodexCLI), got.Provider)
 	require.Equal(t, "gpt-5.6-sol", got.Model)
 	require.Equal(t, "codex-2", got.Account)
+}
+
+func TestFallbackOverridesAccountsFirstInNormalAndBenchRuns(t *testing.T) {
+	// Opus has a fallback list going straight from Claude 1 to Codex 1,
+	// intentionally leaving Claude 2 out. Even with AccountsFirst enabled,
+	// normal runs follow Codex 1 and Bug Bench (FallbackSameModel) refuses to
+	// jump to the unlisted Claude 2 account.
+	opusList := []config.FallbackBlock{
+		useBlock(config.TypeClaudeCode, "", "opus"),
+		useBlock(config.TypeCodexCLI, "", "gpt-5.6-sol"),
+	}
+	usage := map[string]float64{
+		"claude-code/":         100,
+		"claude-code/claude-2": 5,
+		"codex-cli/":           10,
+	}
+	c, sid := fallbackCoordinator(t, opusList, usage, nil)
+	c.cfg.Config().Options.Fallback = &config.FallbackOrder{
+		On:            true,
+		AccountsFirst: true,
+		Lists: []config.FallbackList{
+			{Provider: string(config.TypeClaudeCode), Model: "opus", Blocks: opusList},
+		},
+	}
+	start := fallbackModelOf(opusList[0])
+	setChatModel(t, c, sid, start)
+
+	require.True(t, c.fallbackOnOut(t.Context(), sid, errOut))
+	got := chatModelOf(t, c, sid)
+	require.Equal(t, string(config.TypeCodexCLI), got.Provider)
+	require.Equal(t, "gpt-5.6-sol", got.Model)
+
+	// In Bug Bench (FallbackSameModel), Opus's list still overrides AccountsFirst
+	// even though Codex 1 is filtered out, so it does not touch unlisted Claude 2.
+	c2, sid2 := fallbackCoordinator(t, opusList, usage, nil)
+	c2.cfg.Config().Options.Fallback = &config.FallbackOrder{
+		On:            true,
+		AccountsFirst: true,
+		Lists: []config.FallbackList{
+			{Provider: string(config.TypeClaudeCode), Model: "opus", Blocks: opusList},
+		},
+	}
+	c2.cfg.Config().Options.FallbackSameModel = true
+	setChatModel(t, c2, sid2, start)
+
+	niCtx := WithNonInteractive(t.Context())
+	require.False(t, c2.nonInteractiveFallback(niCtx, sid2, start, start, errOut))
+	require.Equal(t, "", chatModelOf(t, c2, sid2).Account)
+}
+
+func TestAccountsFirstStillRunsForModelsWithoutFallback(t *testing.T) {
+	// Only Codex has a fallback list; Claude Opus is unlisted, so AccountsFirst
+	// still falls back to Claude 2 in both normal and Bug Bench runs.
+	usage := map[string]float64{
+		"claude-code/":         100,
+		"claude-code/claude-2": 10,
+	}
+	for _, bench := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bench=%t", bench), func(t *testing.T) {
+			startBlock := useBlock(config.TypeClaudeCode, "", "opus")
+			c, sid := fallbackCoordinator(t, []config.FallbackBlock{startBlock}, usage, nil)
+			c.cfg.Config().Options.Fallback = &config.FallbackOrder{
+				On:            true,
+				AccountsFirst: true,
+				Lists: []config.FallbackList{
+					{Provider: string(config.TypeCodexCLI), Model: "gpt-5.6-sol", Blocks: []config.FallbackBlock{useBlock(config.TypeCodexCLI, "", "gpt-5.6-sol")}},
+				},
+			}
+			c.cfg.Config().Options.FallbackSameModel = bench
+			start := config.SelectedModel{Provider: string(config.TypeClaudeCode), Model: "opus"}
+			setChatModel(t, c, sid, start)
+
+			if bench {
+				require.True(t, c.nonInteractiveFallback(WithNonInteractive(t.Context()), sid, start, start, errOut))
+			} else {
+				require.True(t, c.fallbackOnOut(t.Context(), sid, errOut))
+			}
+			require.Equal(t, "claude-2", chatModelOf(t, c, sid).Account)
+		})
+	}
 }

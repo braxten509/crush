@@ -5,7 +5,7 @@ vi.mock("../engine/api.js", () => ({
   api: { fallback: calls.fallback, refreshLimits: calls.refreshLimits, setFallbackOrder: calls.setFallbackOrder },
 }));
 vi.mock("../engine/commands.js", () => ({ sign_in_run: vi.fn() }));
-vi.mock("../engine/events.js", () => ({ onEvent: vi.fn() }));
+vi.mock("../engine/events.js", () => ({ onEvent: vi.fn(), onResync: vi.fn() }));
 
 import { fallback, loadFallback, saveOrder } from "./store.svelte.js";
 

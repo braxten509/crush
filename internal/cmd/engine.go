@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"syscall"
 	"time"
@@ -48,7 +50,46 @@ const (
 	// engineListProbeTimeout bounds the question to each engine in
 	// `crush engine list`.
 	engineListProbeTimeout = time.Second
+	// engineDefaultGCPercent and engineDefaultMemoryLimit keep long-lived
+	// engines from holding multi-gigabyte Go heap spikes after large chat
+	// loads unless the caller overrides GOGC or GOMEMLIMIT.
+	engineDefaultGCPercent        = 50
+	engineDefaultMemoryLimit      = 350 << 20
+	engineMemoryTrimInterval      = 60 * time.Second
+	engineMemoryTrimIdleThreshold = 32 << 20
 )
+
+// tuneEngineMemory configures default Go GC/memory limits (respecting GOGC
+// and GOMEMLIMIT overrides) and periodically returns idle heap spans to the OS.
+func tuneEngineMemory(ctx context.Context) func() {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(engineDefaultGCPercent)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(engineDefaultMemoryLimit)
+	}
+	trimCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		ticker := time.NewTicker(engineMemoryTrimInterval)
+		defer ticker.Stop()
+		var ms runtime.MemStats
+		for {
+			select {
+			case <-trimCtx.Done():
+				return
+			case <-ticker.C:
+				runtime.ReadMemStats(&ms)
+				if ms.HeapIdle > ms.HeapReleased+engineMemoryTrimIdleThreshold {
+					debug.FreeOSMemory()
+				}
+			}
+		}
+	}()
+	return cancel
+}
 
 func init() {
 	engineEnsureCmd.Flags().Duration("timeout", 15*time.Second, "How long to wait for the engine")
@@ -252,6 +293,8 @@ func liveEngines(ctx context.Context) ([]proto.EngineInfo, error) {
 // engine.log an ensure shows the end of.
 func runEngineServe(cmd *cobra.Command, _ []string) error {
 	_ = joinMemoryBox(memlimit.Slice)
+	stopMemTrim := tuneEngineMemory(cmd.Context())
+	defer stopMemTrim()
 	_, crashDone := recordCrashes()
 	defer crashDone()
 

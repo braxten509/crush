@@ -62,6 +62,9 @@ func (c *controllerV1) getConfig(*http.Request, rpc.Empty) (*config.ConfigStore,
 // even with no app open (the desktop's last window closing). Older engines
 // read keep_work=alone as a plain retire.
 func (c *controllerV1) deleteClient(r *http.Request, _ rpc.Empty) (rpc.Empty, error) {
+	if r.URL.Query().Get("if_idle") == "1" {
+		return rpc.Empty{}, c.backend.RetireClientIfIdle(r.PathValue("client_id"))
+	}
 	switch r.URL.Query().Get("keep_work") {
 	case "1":
 		return rpc.Empty{}, c.backend.RetireClientKeepWork(r.PathValue("client_id"))

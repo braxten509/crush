@@ -1142,10 +1142,11 @@ func (b *Backend) shareSummarize(ws *Workspace, sessionID string) error {
 		ws.runMu.Unlock()
 		return ErrWorkspaceClosing
 	}
+	ws.activeRuns++
 	ws.runWG.Add(1)
 	ws.runMu.Unlock()
 	go func() {
-		defer ws.runWG.Done()
+		defer ws.endRun()
 		if err := b.SummarizeSession(shareContext(ws), ws.ID, sessionID); err != nil && !errors.Is(err, context.Canceled) {
 			slog.Error("Summarizing a chat for the phone failed", "error", err)
 		}

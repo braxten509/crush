@@ -593,6 +593,11 @@ func (t *turn) run() (*fantasy.AgentResult, error) {
 		}, t.interruptOnToolCall)
 	}
 	streamCall := t.buildStreamCall(history, files)
+	// Drop turn-setup references to full history so GC can reclaim them
+	// while a long turn runs.
+	msgs = nil
+	handoff.history = nil
+	history = nil
 	t.fileReview = a.startFileReview(t.genCtx, t.call.SessionID, t.chatModel)
 	defer t.fileReview.finish(t.ctx)
 	result, err := stream(t.genCtx, streamCall)

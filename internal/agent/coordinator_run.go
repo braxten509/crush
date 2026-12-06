@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/agent/cliagent"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/providers"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
@@ -178,6 +179,10 @@ func (c *coordinator) runTurn(ctx context.Context, accept *AcceptedRun, report *
 	if !agent.IsSessionBusy(sessionID) && (accept == nil || !accept.followUp) {
 		c.fallbackBeforeTurn(ctx, sessionID)
 	}
+	// Snapshot whether lazy MCP startup is still pending BEFORE building the
+	// agent's tool list so a concurrent turn that finishes startup between
+	// updateAgentModels and the CLI check below still triggers a tool refresh.
+	wasLazy := mcp.NeedsLazyStart()
 	if err := c.updateAgentModels(ctx, agent, agentName); err != nil {
 		return nil, fmt.Errorf("failed to update models: %w", err)
 	}
@@ -187,6 +192,16 @@ func (c *coordinator) runTurn(ctx context.Context, accept *AcceptedRun, report *
 	model, err := agent.ChatModel(ctx, sessionID)
 	if err != nil {
 		return nil, err
+	}
+	// Built-in API models use Crush's own MCP clients; external agent CLIs
+	// manage their own MCP servers and never call these clients.
+	if _, isCLI := model.Model.(*cliagent.Model); !isCLI && (wasLazy || mcp.NeedsLazyStart()) {
+		if err := mcp.EnsureStarted(ctx); err != nil {
+			return nil, fmt.Errorf("failed to start MCP servers: %w", err)
+		}
+		if err := c.updateAgentModels(ctx, agent, agentName); err != nil {
+			return nil, fmt.Errorf("failed to update models: %w", err)
+		}
 	}
 	call, err := c.turnModelSettings(ctx, model)
 	if err != nil {
@@ -261,6 +276,7 @@ func (c *coordinator) runTurn(ctx context.Context, accept *AcceptedRun, report *
 		if !c.nonInteractiveFallback(ctx, sessionID, startModel, model.ModelCfg, originalErr) {
 			break
 		}
+		fallbackLazy := mcp.NeedsLazyStart()
 		if err := c.updateAgentModels(ctx, agent, agentName); err != nil {
 			originalErr = fmt.Errorf("failed to update models: %w", err)
 			break
@@ -269,6 +285,16 @@ func (c *coordinator) runTurn(ctx context.Context, accept *AcceptedRun, report *
 		if err != nil {
 			originalErr = err
 			break
+		}
+		if _, isCLI := nextModel.Model.(*cliagent.Model); !isCLI && (fallbackLazy || mcp.NeedsLazyStart()) {
+			if err := mcp.EnsureStarted(ctx); err != nil {
+				originalErr = fmt.Errorf("failed to start MCP servers: %w", err)
+				break
+			}
+			if err := c.updateAgentModels(ctx, agent, agentName); err != nil {
+				originalErr = fmt.Errorf("failed to update models: %w", err)
+				break
+			}
 		}
 		nextCall, err := c.turnModelSettings(ctx, nextModel)
 		if err != nil {

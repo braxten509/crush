@@ -305,6 +305,9 @@ func fallbackHolds(store *config.ConfigStore, m config.SelectedModel) bool {
 		return true
 	}
 	provider, model := fallback.Chosen(m)
+	if cfg.Options.Fallback.On && hasOwnFallbackList(*cfg.Options.Fallback, provider, model) {
+		return true
+	}
 	order := fallback.Keep(fallback.For(*cfg.Options.Fallback, provider, model), kindOf, m, provider, model)
 	return fallback.Position(order, kindOf, m) >= 0
 }

@@ -10,7 +10,13 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-type Reply = Result<Value, Value>;
+/// Either a parsed JSON value or pre-validated compact single-line JSON bytes.
+pub enum WireValue {
+    Value(Value),
+    RawJson(String),
+}
+
+type Reply = Result<WireValue, Value>;
 
 /// The argument `name`; a missing one reads as null (so an Option is None).
 fn arg<T: DeserializeOwned>(args: &Value, name: &str) -> Result<T, Value> {
@@ -29,12 +35,19 @@ fn channel(app: &AppHandle, label: &str, args: &Value, name: &str) -> Result<Cha
 }
 
 fn ok<T: Serialize>(value: T) -> Reply {
-    serde_json::to_value(value).map_err(|e| json!(e.to_string()))
+    serde_json::to_value(value).map(WireValue::Value).map_err(|e| json!(e.to_string()))
 }
 
 fn res<T: Serialize, E: Serialize>(result: Result<T, E>) -> Reply {
     match result {
         Ok(value) => ok(value),
+        Err(e) => Err(serde_json::to_value(e).unwrap_or_else(|e| json!(e.to_string()))),
+    }
+}
+
+fn res_wire<E: Serialize>(result: Result<WireValue, E>) -> Reply {
+    match result {
+        Ok(value) => Ok(value),
         Err(e) => Err(serde_json::to_value(e).unwrap_or_else(|e| json!(e.to_string()))),
     }
 }
@@ -56,7 +69,7 @@ pub async fn call(app: AppHandle, label: String, cmd: String, args: Value) -> Re
         "engine_set_current_session" => {
             res(commands::engine_set_current_session(app.clone(), w, app.state(), arg(&args, "sessionId")?).await)
         }
-        "api" => res(commands::api(
+        "api" => res_wire(commands::api_wire(
             app.clone(),
             w,
             app.state(),

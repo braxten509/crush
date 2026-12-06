@@ -240,6 +240,41 @@ pub async fn api(
     answer.map(|value| redact_answer(&method, &path, value))
 }
 
+/// Returns true only for routes whose replies `redact_answer` mutates.
+fn needs_redaction(method: &str, path: &str) -> bool {
+    let route = path.trim_start_matches('/');
+    (method == "POST" && route == "config/import-copilot")
+        || (method == "GET" && matches!(route, "config" | "mcp/pending-auth" | "mcp/states" | "providers"))
+}
+
+/// Fast path for `api`: routes that do not need redaction stream validated
+/// single-line JSON bytes straight through to Electron without building a
+/// `serde_json::Value` tree.
+#[allow(clippy::too_many_arguments)]
+pub async fn api_wire(
+    app: AppHandle,
+    window: Window,
+    state: State<'_, AppState>,
+    method: String,
+    path: String,
+    query: Option<Map<String, Value>>,
+    body: Option<Value>,
+    call_id: Option<String>,
+    dir: Option<String>,
+) -> AppResult<crate::dispatch::WireValue> {
+    let upper = method.to_ascii_uppercase();
+    if app.try_state::<Fixture>().is_some() || needs_redaction(&upper, &path) {
+        return api(app, window, state, upper, path, query, body, call_id, dir)
+            .await
+            .map(crate::dispatch::WireValue::Value);
+    }
+    let bytes = connection::call_raw(&app, window.label(), &upper, &path, query, body, call_id, dir.as_deref()).await?;
+    if let Some(compact) = crate::uds_http::validate_compact_json(&bytes)? {
+        return Ok(crate::dispatch::WireValue::RawJson(compact));
+    }
+    crate::uds_http::json_body(&bytes).map(crate::dispatch::WireValue::Value)
+}
+
 /// GET …/config carries every provider's key and sign-in token, and MCP and
 /// LSP entries carry env, headers and command lines; GET …/providers carries
 /// the catalog's key templates and headers. None of it may reach the page

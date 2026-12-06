@@ -255,13 +255,10 @@ func maintainFileHistory(ctx context.Context, versions *filehistory.Store) {
 	}
 }
 
-// startMCP starts MCP initialization in the background, honoring the
-// repository's Toggle MCPs overrides.
+// startMCP configures on-demand MCP initialization in the background, honoring
+// the repository's Toggle MCPs overrides. Channel MCPs start right away; other
+// servers start on demand when a built-in model runs or a server is enabled.
 func (app *App) startMCP(ctx context.Context, store *config.ConfigStore) {
-	// Arm initialization synchronously before launching it so WaitForInit
-	// blocks for the in-flight init instead of racing the goroutine and
-	// returning before any MCP tools register.
-	mcp.ArmInit()
 	// Config-disabled servers the user enabled via Toggle MCPs have a
 	// repository-scoped enabled override; force-start them so the toggle
 	// survives restarts. A read failure only means the override is skipped.
@@ -280,7 +277,7 @@ func (app *App) startMCP(ctx context.Context, store *config.ConfigStore) {
 	if err != nil {
 		slog.Warn("Failed to list disabled MCP overrides; starting them anyway", "error", err)
 	}
-	go mcp.Initialize(ctx, app.Permissions, store, forceStart, localDisabled)
+	mcp.InitializeLazy(ctx, app.Permissions, store, forceStart, localDisabled)
 }
 
 // watchLSP reports LSP state changes as events and announces the

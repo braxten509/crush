@@ -86,20 +86,33 @@ func (n nonInteractive) Prepare(ctx context.Context) error {
 	sshaskpass.DisableIntegration()
 
 	// Non-interactive runs get a single shot at the tool palette, so wait for
-	// MCP initialization to settle before reading MCP tools. The coordinator
-	// waits again for the same reason (it is the gate the client/server path
-	// goes through); doing it here too surfaces the failure before we create a
-	// session, and lets the UpdateModels below see every MCP tool. The wait is
-	// bounded so a server wedged mid-handshake cannot stall the one-shot run
-	// for its full connect timeout; past the budget the run proceeds without
-	// the unfinished servers' tools.
-	if err := mcp.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
-		return fmt.Errorf("failed to wait for MCP initialization: %w", err)
+	// MCP initialization to settle before reading MCP tools — only when using a
+	// built-in model (external CLI models bring their own MCP servers).
+	if n.needsBuiltInMCP() {
+		if err := mcp.EnsureStarted(ctx); err != nil {
+			return fmt.Errorf("failed to start MCP servers: %w", err)
+		}
+		if err := mcp.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
+			return fmt.Errorf("failed to wait for MCP initialization: %w", err)
+		}
 	}
 
 	// force update of agent models before running so mcp tools are loaded
 	n.app.AgentCoordinator.UpdateModels(ctx)
 	return nil
+}
+
+func (n nonInteractive) needsBuiltInMCP() bool {
+	cfg := n.app.config.Config()
+	large, ok := cfg.Models[config.SelectedModelTypeChat]
+	if !ok || large.Provider == "" {
+		return true
+	}
+	providerCfg, ok := cfg.Providers.Get(large.Provider)
+	if !ok {
+		return true
+	}
+	return !config.IsCLIProviderType(providerCfg.Type)
 }
 
 func (n nonInteractive) ResolveSession(ctx context.Context, continueSessionID string, useLast bool) (string, error) {

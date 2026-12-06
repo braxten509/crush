@@ -1734,6 +1734,37 @@ func TestRetireClientKeepWork_KeepsRunningWork(t *testing.T) {
 	require.Eventually(t, gone(shutdowns), time.Second, 5*time.Millisecond, "closes once the work ends, so the engine idles out")
 }
 
+func TestRetireClientIfIdle(t *testing.T) {
+	t.Parallel()
+	b, _ := newTestBackend(t)
+	var working atomic.Bool
+	b.workRunning = func(*Workspace) bool { return working.Load() }
+
+	ws, shutdowns := insertTestWorkspace(t, b, "/tmp/retire-if-idle")
+	cid := newClientID(t)
+	b.registerClient(ws, cid)
+
+	// Busy work blocks retirement and leaves the client attached.
+	working.Store(true)
+	require.ErrorIs(t, b.RetireClientIfIdle(cid), ErrWorkspaceBusy)
+	require.Zero(t, shutdowns.Load())
+
+	// An active admitted run also blocks retirement even if workRunning is false.
+	working.Store(false)
+	ws.runMu.Lock()
+	ws.activeRuns++
+	ws.runMu.Unlock()
+	require.ErrorIs(t, b.RetireClientIfIdle(cid), ErrWorkspaceBusy)
+	ws.runMu.Lock()
+	ws.activeRuns--
+	ws.runMu.Unlock()
+
+	// Once idle, RetireClientIfIdle atomically closes and tears down the workspace.
+	require.NoError(t, b.RetireClientIfIdle(cid))
+	require.Equal(t, int32(1), shutdowns.Load())
+	require.True(t, ws.closing)
+}
+
 // TestRetireClient_RefusesLaterCreates is what makes teardown exact
 // without timing guesses. A recovery create whose response the client
 // never saw can still land on the server afterwards; refusing it is the

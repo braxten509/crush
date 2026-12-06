@@ -18,20 +18,26 @@ import { cliState, loadCLIState } from "../accounts/state.svelte.js";
 import { api } from "../engine/api.js";
 import { AGY, CLAUDE, CODEX } from "../fallback/blocks.js";
 import { fallback, loadFallback } from "../fallback/store.svelte.js";
-import { meterLevel, nameWords } from "../footer.js";
+import { meterLevel, nameWords, usageWindows } from "../footer.js";
 import { leftPercent, limits, limitsKey, readTime } from "./limits.svelte.js";
 
 const KEY = "crush-desktop.account-meters";
+const TOTALS_KEY = "crush-desktop.provider-totals";
 
-function readOn() {
+function readFlag(key) {
   try {
-    return globalThis.localStorage?.getItem(KEY) === "on";
+    return globalThis.localStorage?.getItem(key) === "on";
   } catch {
     return false;
   }
 }
 
-export const accountMeters = $state({ on: readOn() });
+export const accountMeters = $state({
+  on: readFlag(KEY),
+  totalsOn: readFlag(TOTALS_KEY),
+});
+
+const metersActive = () => accountMeters.on || accountMeters.totalsOn;
 
 // The tools with sign-ins (config.AccountKinds), then those without.
 const GROK = "grok-cli";
@@ -71,6 +77,16 @@ export function setAccountMeters(on) {
   accountMeters.on = Boolean(on);
   try {
     globalThis.localStorage?.setItem(KEY, on ? "on" : "off");
+  } catch {
+    // Not kept past this run; the switch still works.
+  }
+  restart();
+}
+
+export function setProviderTotals(on) {
+  accountMeters.totalsOn = Boolean(on);
+  try {
+    globalThis.localStorage?.setItem(TOTALS_KEY, on ? "on" : "off");
   } catch {
     // Not kept past this run; the switch still works.
   }
@@ -123,7 +139,8 @@ function otherGroups(kind, reading) {
   const groups = new Map();
   for (const [family, windows] of byFamily) {
     const key = windows.map((w) => `${w.name}|${w.used}|${w.resets_at ?? ""}`).sort().join(";");
-    if (!groups.has(key)) groups.set(key, { name: family.split(/[\s-]+/u)[0] || family, windows });
+    if (!groups.has(key)) groups.set(key, { name: family.split(/[\s-]+/u)[0] || family, windows: [...windows] });
+    else groups.get(key).windows.push(...windows);
   }
   return [...groups.values()];
 }
@@ -207,6 +224,149 @@ export function accountGroups({ accounts = [], byKind = {}, inUse = { kind: "", 
   });
 }
 
+function blockToolKind(block, providers) {
+  if (block?.type !== "use") return "";
+  if (block.keep_model) return block.kind ?? "";
+  const id = block.provider ?? "";
+  if (!id) return "";
+  if (providers instanceof Map) return providers.get(id)?.type || id;
+  if (Array.isArray(providers)) return providers.find((p) => p?.id === id)?.type || id;
+  return id;
+}
+
+// Smallest fallback hold-back percent (100 - move_at_percent) for one account
+// row across all active fallback lists: 0 when fallback is off, no block names
+// this account/group, or any matching block lets it run all the way to zero.
+function accountReserve({ fallbackOrder, providers, kind, accountId, windows, subFamily = false }) {
+  if (!fallbackOrder?.on) return 0;
+  const blocks = [
+    ...(Array.isArray(fallbackOrder.blocks) ? fallbackOrder.blocks : []),
+    ...(Array.isArray(fallbackOrder.lists) ? fallbackOrder.lists.flatMap((l) => (Array.isArray(l?.blocks) ? l.blocks : [])) : []),
+  ];
+  const reserves = [];
+  for (const block of blocks) {
+    if (block?.type !== "use") continue;
+    if (blockToolKind(block, providers) !== kind || (block.account ?? "") !== (accountId ?? "")) continue;
+    if (!block.keep_model && block.model) {
+      const matched = usageWindows(windows, block.model).length > 0;
+      const legacyAgyGemini =
+        !matched &&
+        !subFamily &&
+        kind === AGY &&
+        windows.length > 0 &&
+        windows.every((w) => /gemini/i.test(w.model ?? "")) &&
+        /gemini/i.test(block.model);
+      if (!matched && !legacyAgyGemini) continue;
+    }
+    const moveAt = Number(block.move_at_percent) || 0;
+    reserves.push(moveAt > 0 ? Math.max(0, Math.min(100, 100 - moveAt)) : 0);
+  }
+  return reserves.length > 0 ? Math.min(...reserves) : 0;
+}
+
+function combineParts(entries) {
+  if (entries.length === 0) return null;
+  let sumLeft = 0;
+  let sumMax = 0;
+  for (const { left, reserve } of entries) {
+    sumLeft += Math.max(0, left - reserve);
+    sumMax += Math.max(0, 100 - reserve);
+  }
+  const pct = sumMax > 0 ? Math.max(0, Math.min(100, Math.round((sumLeft / sumMax) * 100))) : 0;
+  return { left: pct, level: meterLevel(pct) };
+}
+
+// Combined usage remaining per provider (0-100% of usable pool across signed-in
+// accounts), deducting each account's smallest active fallback hold-back from
+// every span and totaling model sub-groups under their provider as well.
+export function providerTotals({ accounts = [], byKind = {}, fallbackOrder = null, providers = null, now = Date.now(), cliSignedIn = null } = {}) {
+  return listedKinds(accounts, byKind, { cliSignedIn }).map((kind) => {
+    const known = accounts.filter((a) => a.kind === kind);
+    const logins = known.length ? known.filter((a) => a.signed_in) : [{ id: "", kind, name: TOOL_NAMES[kind], signed_in: true }];
+    const tool = TOOL_NAMES[kind] ?? kind;
+    const readAccounts = [];
+    let hasChecking = false;
+    let hasError = false;
+    for (const a of logins) {
+      const reading = byKind[limitsKey(kind, a.id)] ?? null;
+      const read = Boolean(readTime(reading?.read_at));
+      if (!read) {
+        if (reading?.state === "error") hasError = true;
+        else hasChecking = true;
+        continue;
+      }
+      readAccounts.push({
+        id: a.id,
+        idle: Boolean(reading.error),
+        split: splitWindows(kind, reading),
+      });
+    }
+    if (readAccounts.length === 0) {
+      return {
+        kind,
+        name: tool,
+        state: hasChecking ? "checking" : hasError ? "error" : "checking",
+        parts: SPAN_WINDOWS.map(() => null),
+        families: [],
+      };
+    }
+    const ownEntries = SPAN_WINDOWS.map((spanName) => {
+      const list = [];
+      for (const acct of readAccounts) {
+        const part = partOf(acct.split.own, spanName, now);
+        if (!part) continue;
+        const reserve = accountReserve({ fallbackOrder, providers, kind, accountId: acct.id, windows: acct.split.own, subFamily: false });
+        list.push({ left: part.left, reserve });
+      }
+      return combineParts(list);
+    });
+    const familyOrder = [];
+    const familyByKey = new Map();
+    for (const acct of readAccounts) {
+      for (const fam of acct.split.families) {
+        const key = fam.name.toLowerCase();
+        if (!familyByKey.has(key)) {
+          familyByKey.set(key, { name: fam.name, items: [] });
+          familyOrder.push(key);
+        }
+        familyByKey.get(key).items.push({ accountId: acct.id, windows: fam.windows });
+      }
+    }
+    const families = familyOrder.map((key) => {
+      const entry = familyByKey.get(key);
+      return {
+        name: entry.name,
+        parts: SPAN_WINDOWS.map((spanName) => {
+          const list = [];
+          for (const item of entry.items) {
+            const part = partOf(item.windows, spanName, now);
+            if (!part) continue;
+            const reserve = accountReserve({ fallbackOrder, providers, kind, accountId: item.accountId, windows: item.windows, subFamily: true });
+            list.push({ left: part.left, reserve });
+          }
+          return combineParts(list);
+        }),
+      };
+    });
+    return {
+      kind,
+      name: tool,
+      state: readAccounts.every((a) => a.idle) ? "idle" : "ready",
+      parts: ownEntries,
+      families,
+    };
+  });
+}
+
+// Column indices to draw: Month (index 2) hides in both views whenever no
+// listed provider reports a monthly limit.
+export function visibleSpanIndices(groups = [], totals = []) {
+  const hasMonth =
+    groups.some((g) => g.rows.some((r) => r.parts?.[2] != null || r.families.some((f) => f.parts?.[2] != null))) ||
+    totals.some((t) => t.parts?.[2] != null || t.families.some((f) => f.parts?.[2] != null));
+  return hasMonth ? [0, 1, 2] : [0, 1];
+}
+
 // -- The timer --
 
 let connected = false;
@@ -247,7 +407,7 @@ function readInUse() {
 // Ask again for the tools with an account still checking, no more often than
 // its safe interval. A reading that arrives removes the tool from this list.
 function readMissing() {
-  if (!connected || !accountMeters.on) return;
+  if (!connected || !metersActive()) return;
   if (globalThis.document?.visibilityState === "hidden") return;
   const now = Date.now();
   for (const kind of checkingKinds(fallback.accounts, limits.byKind)) {
@@ -259,7 +419,7 @@ function readMissing() {
 function restart() {
   for (const timer of timers) clearInterval(timer);
   timers = [];
-  if (!connected || !accountMeters.on) return;
+  if (!connected || !metersActive()) return;
   const first =
     fallback.loaded && cliState.loaded
       ? Promise.resolve()
@@ -268,7 +428,7 @@ function restart() {
           cliState.loaded ? Promise.resolve() : loadCLIState(),
         ]);
   first.then(() => {
-    if (!connected || !accountMeters.on) return;
+    if (!connected || !metersActive()) return;
     for (const kind of LIST_KINDS) readKind(kind);
     readMissing();
   });

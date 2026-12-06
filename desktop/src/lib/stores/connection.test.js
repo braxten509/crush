@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   shown: [],
   left: [],
   showFail: null,
+  leaveFail: null,
 }));
 
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
@@ -32,7 +33,7 @@ vi.mock("../engine/commands.js", () => ({
   api: async (method, path, query, body, callId, dir) => {
     h.calls.push({ method, path, query, body, callId, dir });
     const route = h.routes.get(`${method} ${path}`);
-    if (typeof route === "function") return route({ query, body, callId });
+    if (typeof route === "function") return route({ query, body, callId, dir });
     if (route !== undefined) return route;
     if (method === "GET") return Promise.reject({ code: "not_found", message: `no answer for GET ${path}` });
     return null;
@@ -55,6 +56,7 @@ vi.mock("../engine/commands.js", () => ({
     return opened({ cwd, client_id: `client-${cwd}`, workspace: { id: `ws-${cwd}`, path: cwd } });
   },
   engine_leave_folder: async (cwd) => {
+    if (h.leaveFail) throw h.leaveFail;
     h.left.push(cwd);
     return null;
   },
@@ -107,6 +109,7 @@ beforeEach(async () => {
   h.shown.length = 0;
   h.left.length = 0;
   h.showFail = null;
+  h.leaveFail = null;
   h.info = { version: "0.1.0", probe: false, fixture: false, cwd: "/tmp/home/proj", session: "", continue_last: false, ui_debug: false, platform: "linux" };
   h.open = async () => opened();
   vi.stubGlobal("requestAnimationFrame", (fn) => setTimeout(() => fn(0), 0));
@@ -437,25 +440,130 @@ describe("several folders at once (owner, 2026-10-22)", () => {
     expect(h.notices).toEqual([]);
   });
 
-  it("every folder in the left list joins after the first join", async () => {
+  it("does not eagerly join unvisited sidebar folders on startup", async () => {
     (await import("./listfolders.svelte.js")).keepFolders(["/tmp/home/proj", "/tmp/home/two", "/tmp/home/three"]);
     await C.start();
     await settle();
-    expect(h.opened).toEqual(["/tmp/home/three", "/tmp/home/two"]);
-    expect(C.joinedFolder("/tmp/home/two")).toBe(true);
-    expect(C.joinedFolder("/tmp/home/three")).toBe(true);
-    expect(C.conn.folders["/tmp/home/two"]).toMatchObject({ clientId: "client-/tmp/home/two" });
-    // The folder it shows is not joined twice.
-    expect(h.opened).not.toContain("/tmp/home/proj");
+    expect(h.opened).toEqual([]);
+    expect(C.joinedFolder("/tmp/home/proj")).toBe(true);
+    expect(C.joinedFolder("/tmp/home/two")).toBe(false);
+    expect(C.joinedFolder("/tmp/home/three")).toBe(false);
   });
 
-  it("keeps every sidebar folder joined past four", async () => {
-    (await import("./listfolders.svelte.js")).keepFolders(["/tmp/home/a", "/tmp/home/b", "/tmp/home/c", "/tmp/home/d", "/tmp/home/e"]);
+  it("keeps only the 2 most recently shown folders warm and leaves older ones", async () => {
     await C.start();
     await settle();
-    // Every listed folder joins, newest first.
-    expect(h.opened).toEqual(["/tmp/home/e", "/tmp/home/d", "/tmp/home/c", "/tmp/home/b", "/tmp/home/a"]);
-    expect(Object.keys(C.conn.folders)).toHaveLength(6);
+    expect(await C.switchFolder("/tmp/home/two")).toBe(true);
+    await settle();
+    // Both the first and second folders stay warm.
+    expect(C.joinedFolder("/tmp/home/proj")).toBe(true);
+    expect(C.joinedFolder("/tmp/home/two")).toBe(true);
+    expect(h.left).toEqual([]);
+
+    // Showing a third folder evicts the oldest (/tmp/home/proj).
+    expect(await C.switchFolder("/tmp/home/three")).toBe(true);
+    await settle();
+    expect(h.left).toEqual(["/tmp/home/proj"]);
+    expect(C.joinedFolder("/tmp/home/proj")).toBe(false);
+    expect(C.joinedFolder("/tmp/home/two")).toBe(true);
+    expect(C.joinedFolder("/tmp/home/three")).toBe(true);
+    expect(Object.keys(C.conn.folders)).toHaveLength(2);
+  });
+
+  it("keeps a busy warm folder joined until its work finishes", async () => {
+    vi.useFakeTimers();
+    const flush = async () => {
+      for (let i = 0; i < 10; i += 1) await vi.advanceTimersByTimeAsync(0);
+    };
+    try {
+      let busyProj = true;
+      h.routes.set("GET /v1/engine", ({ dir }) =>
+        dir === "/tmp/home/proj"
+          ? { busy_chats: busyProj ? 1 : 0, running_helpers: 0, waiting_chats: 0 }
+          : { busy_chats: 1, running_helpers: 0, waiting_chats: 0 },
+      );
+      await C.start();
+      await flush();
+      expect(await C.switchFolder("/tmp/home/two")).toBe(true);
+      await flush();
+      expect(await C.switchFolder("/tmp/home/three")).toBe(true);
+      await flush();
+      // Both older folders are busy, so neither is evicted yet.
+      expect(h.left).toEqual([]);
+      expect(C.joinedFolder("/tmp/home/proj")).toBe(true);
+      expect(C.joinedFolder("/tmp/home/two")).toBe(true);
+      expect(C.joinedFolder("/tmp/home/three")).toBe(true);
+
+      // Once /tmp/home/proj becomes idle, the scheduled recheck leaves it.
+      busyProj = false;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await flush();
+      expect(h.left).toEqual(["/tmp/home/proj"]);
+      expect(C.joinedFolder("/tmp/home/proj")).toBe(false);
+      expect(C.joinedFolder("/tmp/home/two")).toBe(true);
+      expect(C.joinedFolder("/tmp/home/three")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a folder tracked when engine_leave_folder fails", async () => {
+    await C.start();
+    await settle();
+    expect(await C.switchFolder("/tmp/home/two")).toBe(true);
+    await settle();
+    h.leaveFail = { code: "transport", message: "ipc failed" };
+    expect(await C.switchFolder("/tmp/home/three")).toBe(true);
+    await settle();
+    // Failed leave must not drop /tmp/home/proj from conn.folders.
+    expect(h.left).toEqual([]);
+    expect(C.joinedFolder("/tmp/home/proj")).toBe(true);
+    expect(C.conn.folders["/tmp/home/proj"]).toBeDefined();
+  });
+
+  it("fails closed when the busy-status check fails and holds busy sidebar drops until idle", async () => {
+    vi.useFakeTimers();
+    const flush = async () => {
+      for (let i = 0; i < 10; i += 1) await vi.advanceTimersByTimeAsync(0);
+    };
+    try {
+      let mode = "error";
+      h.routes.set("GET /v1/engine", ({ dir }) => {
+        if (dir === "/tmp/home/proj") {
+          if (mode === "error") return Promise.reject({ code: "transport", message: "slow" });
+          if (mode === "busy") return { busy_chats: 1, running_helpers: 0, waiting_chats: 0 };
+        }
+        return { busy_chats: 0, running_helpers: 0, waiting_chats: 0 };
+      });
+      const list = await import("./listfolders.svelte.js");
+      list.keepFolders(["/tmp/home/proj", "/tmp/home/two"]);
+      await C.start();
+      await flush();
+      expect(await C.switchFolder("/tmp/home/two")).toBe(true);
+      await flush();
+
+      // Dropping a folder whose status check errors must fail closed (keep tracked).
+      list.dropFolder("/tmp/home/proj");
+      await flush();
+      expect(h.left).toEqual([]);
+      expect(C.joinedFolder("/tmp/home/proj")).toBe(true);
+
+      // Still busy on recheck -> stays tracked.
+      mode = "busy";
+      await vi.advanceTimersByTimeAsync(30_000);
+      await flush();
+      expect(h.left).toEqual([]);
+      expect(C.joinedFolder("/tmp/home/proj")).toBe(true);
+
+      // Once idle, recheck leaves it cleanly.
+      mode = "idle";
+      await vi.advanceTimersByTimeAsync(30_000);
+      await flush();
+      expect(h.left).toEqual(["/tmp/home/proj"]);
+      expect(C.joinedFolder("/tmp/home/proj")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a chat's calls go to its folder once that folder is joined", async () => {
@@ -470,18 +578,21 @@ describe("several folders at once (owner, 2026-10-22)", () => {
     expect(call?.dir).toBe("/tmp/home/two");
   });
 
-  it("a folder taken off the left list lets its engine link go", async () => {
+  it("a warm folder taken off the left list lets its engine link go", async () => {
     const list = await import("./listfolders.svelte.js");
     list.keepFolders(["/tmp/home/proj", "/tmp/home/two"]);
     await C.start();
     await settle();
-    expect(C.joinedFolder("/tmp/home/two")).toBe(true);
-    list.dropFolder("/tmp/home/two");
-    list.dropFolder("/tmp/home/proj");
+    expect(await C.switchFolder("/tmp/home/two")).toBe(true);
     await settle();
-    // The shown folder stays: Rust refuses to let it go.
-    expect(h.left).toEqual(["/tmp/home/two"]);
-    expect(C.joinedFolder("/tmp/home/two")).toBe(false);
+    expect(C.joinedFolder("/tmp/home/proj")).toBe(true);
+    list.dropFolder("/tmp/home/proj");
+    list.dropFolder("/tmp/home/two");
+    await settle();
+    // The shown folder (/tmp/home/two) stays; the warm non-shown one leaves.
+    expect(h.left).toEqual(["/tmp/home/proj"]);
+    expect(C.joinedFolder("/tmp/home/proj")).toBe(false);
+    expect(C.joinedFolder("/tmp/home/two")).toBe(true);
   });
 
   it("a folder that can't be shown says so, with Try again", async () => {

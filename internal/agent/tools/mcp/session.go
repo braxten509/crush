@@ -41,7 +41,9 @@ func createSession(ctx context.Context, cfg *config.ConfigStore, name string, m 
 
 	transport, oauthHandler, err := createTransport(mcpCtx, cfg, name, m, resolver)
 	if err != nil {
-		updateState(name, StateError, err, nil, Counts{})
+		if preserve, _ := ctx.Value(preserveOnErrorKey{}).(bool); !preserve {
+			updateState(name, StateError, err, nil, Counts{})
+		}
 		slog.Error("Error creating MCP client", "error", err, "name", name)
 		cancel()
 		cancelTimer.Stop()
@@ -111,8 +113,10 @@ func createSession(ctx context.Context, cfg *config.ConfigStore, name string, m 
 
 	session, err := client.Connect(mcpCtx, transport, nil)
 	if err != nil {
-		err = maybeStdioErr(err, transport)
-		updateState(name, StateError, maybeTimeoutErr(err, timeout), nil, Counts{})
+		err = maybeTimeoutErr(maybeStdioErr(err, transport), timeout)
+		if preserve, _ := ctx.Value(preserveOnErrorKey{}).(bool); !preserve {
+			updateState(name, StateError, err, nil, Counts{})
+		}
 		slog.Error("MCP client failed to initialize", "error", err, "name", name)
 		cancel()
 		cancelTimer.Stop()

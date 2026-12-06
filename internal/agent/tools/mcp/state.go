@@ -225,22 +225,35 @@ func updateState(name string, state State, err error, client *ClientSession, cou
 		// refresh that raced a renewal) tear down the healthy replacement.
 		switch {
 		case client != nil:
+			inFlightMu.Lock()
 			if cur, ok := sessions.Get(name); ok && cur == client {
 				sessions.Del(name)
+				sessionNames.Del(cur)
+				sleeping.Del(name)
+				lastUsed.Del(name)
 				allTools.Del(name)
 				allPrompts.Del(name)
 				allResources.Del(name)
 			}
-			closeSession(name, client)
+			inFlightMu.Unlock()
+			closeOrDeferSession(name, client)
 		default:
 			// No specific session errored (e.g. connect itself failed);
 			// anything still registered under this name is unusable.
-			if old, ok := sessions.Take(name); ok {
-				closeSession(name, old)
+			inFlightMu.Lock()
+			old, hasOld := sessions.Take(name)
+			if hasOld {
+				sessionNames.Del(old)
 			}
+			sleeping.Del(name)
+			lastUsed.Del(name)
 			allTools.Del(name)
 			allPrompts.Del(name)
 			allResources.Del(name)
+			inFlightMu.Unlock()
+			if hasOld {
+				closeOrDeferSession(name, old)
+			}
 		}
 		// Never publish a dead session on the state.
 		info.Client = nil

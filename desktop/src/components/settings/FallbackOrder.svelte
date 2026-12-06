@@ -361,7 +361,7 @@
     <span class="name">Try other accounts first</span>
     <button type="button" class="switch" role="switch" aria-checked={Boolean(fallback.order.accounts_first)} aria-label="Try other accounts first" onclick={() => saveOrder({ ...fallback.order, accounts_first: !fallback.order.accounts_first })}></button>
   </div>
-  <p class="quiet">Keep the same model on another account with this provider. This also works without a fallback list.</p>
+  <p class="quiet">For models and accounts without a fallback list, try other accounts on the same provider.</p>
   {#if fallback.error}<p class="error" role="alert">{fallback.error}</p>{/if}
 
   <div class="lists">

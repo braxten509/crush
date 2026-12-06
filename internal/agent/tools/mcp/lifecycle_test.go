@@ -544,3 +544,136 @@ func TestStdioCheck_DoesNotDuplicateArgv0(t *testing.T) {
 	require.NotContains(t, err.Error(), "cannot execute binary file",
 		"a duplicated argv0 makes the shell try to exec itself as a script")
 }
+
+// TestInitializeLazy_StartsOnDemandSleepsAndWakes verifies that non-channel
+// MCP servers stay unstarted until EnsureStarted runs, close when idle while
+// preserving cached tools, wake transparently on the next tool call, and that
+// channel servers start immediately and never sleep.
+func TestInitializeLazy_StartsOnDemandSleepsAndWakes(t *testing.T) {
+	const (
+		lazyName = "test-lazy-srv"
+		chanName = "test-chan-srv"
+	)
+
+	origNewSession := newSession
+	origIdleTimeout := IdleTimeout
+	t.Cleanup(func() {
+		newSession = origNewSession
+		IdleTimeout = origIdleTimeout
+		stopIdleReaper()
+		lazyMu.Lock()
+		lazyActive = false
+		lazyTriggered = false
+		lazyCtx = nil
+		lazyCfg = nil
+		lazyForceStart = nil
+		lazyLocalDisabled = nil
+		lazyDone = nil
+		lazyMu.Unlock()
+		DisarmInit()
+		teardown(lazyName)
+		teardown(chanName)
+		states.Del(lazyName)
+		states.Del(chanName)
+		gens.Del(lazyName)
+		gens.Del(chanName)
+		clearLazyMaps()
+	})
+
+	IdleTimeout = 5 * time.Minute
+	disabledName := "lazy-disabled"
+	var lazyStarts, chanStarts, disabledStarts atomic.Int32
+	var failNextWake atomic.Bool
+	var lazySessCtx, chanSessCtx atomic.Pointer[context.Context]
+	newSession = func(_ context.Context, _ *config.ConfigStore, name string, _ config.MCPConfig, _ config.VariableResolver, channelOptIn bool) (*ClientSession, error) {
+		if name == lazyName && failNextWake.CompareAndSwap(true, false) {
+			return nil, errors.New("transient wake failure")
+		}
+		sess, sessCtx := liveSession(t, name+"_tool")
+		sess.channel = channelOptIn
+		switch name {
+		case lazyName:
+			lazyStarts.Add(1)
+			lazySessCtx.Store(&sessCtx)
+		case chanName:
+			chanStarts.Add(1)
+			chanSessCtx.Store(&sessCtx)
+		case disabledName:
+			disabledStarts.Add(1)
+		}
+		return sess, nil
+	}
+
+	cfg := config.NewTestStore(&config.Config{
+		MCP: config.MCPs{
+			lazyName:     {Type: config.MCPStdio, Command: "dummy"},
+			disabledName: {Type: config.MCPStdio, Command: "dummy"},
+			chanName:     {Type: config.MCPStdio, Command: "dummy", ChannelEnabled: true},
+		},
+	})
+
+	t.Cleanup(func() {
+		removeServer(disabledName)
+	})
+
+	InitializeLazy(t.Context(), nil, cfg, nil, nil)
+
+	// Channel server connects right away; non-channel servers stay dormant.
+	require.Eventually(t, func() bool {
+		return chanStarts.Load() == 1
+	}, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, int32(0), lazyStarts.Load(), "non-channel server must not start eagerly")
+	require.Equal(t, int32(0), disabledStarts.Load(), "non-channel server must not start eagerly")
+	require.True(t, NeedsLazyStart())
+
+	// Disabling a dormant server locally keeps both EnsureStarted and Reinitialize
+	// from starting it.
+	require.NoError(t, SetLocalDisabled(t.Context(), cfg, disabledName, true))
+
+	// Starting on demand connects the dormant server and registers its tools.
+	require.NoError(t, EnsureStarted(t.Context()))
+	Reinitialize(t.Context(), cfg)
+	require.Equal(t, int32(1), lazyStarts.Load())
+	require.Equal(t, int32(0), disabledStarts.Load(), "locally disabled server must stay stopped")
+	require.False(t, NeedsLazyStart())
+	tools, ok := GetTools(lazyName)
+	require.True(t, ok)
+	require.Len(t, tools, 1)
+
+	// Reaping after IdleTimeout closes the non-channel session while keeping
+	// its cached tools and leaving the channel session alive.
+	slept := reapIdle(time.Now().Add(IdleTimeout + time.Second))
+	require.Equal(t, 1, slept)
+	require.Error(t, (*lazySessCtx.Load()).Err(), "idle non-channel session must be closed")
+	require.NoError(t, (*chanSessCtx.Load()).Err(), "channel session must stay open")
+	_, stillHasTools := GetTools(lazyName)
+	require.True(t, stillHasTools, "cached tools stay visible while sleeping")
+
+	// A real createSession wake failure (e.g., command fails to spawn) must
+	// also keep cached tools intact so the next call retries cleanly.
+	mockNewSession := newSession
+	newSession = createSession
+	badCfg := config.NewTestStore(&config.Config{
+		MCP: config.MCPs{
+			lazyName: {Type: config.MCPStdio, Command: "/definitely-missing-crush-mcp-bin"},
+		},
+	})
+	_, err := RunTool(t.Context(), badCfg, lazyName, lazyName+"_tool", `{}`)
+	require.Error(t, err)
+	newSession = mockNewSession
+	_, stillHasToolsAfterRealErr := GetTools(lazyName)
+	require.True(t, stillHasToolsAfterRealErr, "real createSession wake error must not wipe cached tools")
+
+	// A transient wake failure keeps cached tools intact so the next call retries cleanly.
+	failNextWake.Store(true)
+	_, err = RunTool(t.Context(), cfg, lazyName, lazyName+"_tool", `{}`)
+	require.Error(t, err)
+	_, stillHasToolsAfterErr := GetTools(lazyName)
+	require.True(t, stillHasToolsAfterErr, "transient wake error must not wipe cached tools")
+
+	// Calling a tool on the sleeping server wakes it transparently.
+	res, err := RunTool(t.Context(), cfg, lazyName, lazyName+"_tool", `{}`)
+	require.NoError(t, err)
+	require.Equal(t, "ok", res.Content)
+	require.Equal(t, int32(2), lazyStarts.Load(), "sleeping server must wake on next tool call")
+}

@@ -54,14 +54,13 @@ func (b *Backend) SendMessage(workspaceID, clientID string, msg proto.AgentMessa
 		msg.SubmissionID = uuid.NewString()
 	}
 
-	accept := ws.AgentCoordinator.BeginAccepted(msg.SessionID)
-
 	ws.runMu.Lock()
 	if ws.closing {
 		ws.runMu.Unlock()
-		accept.Close()
 		return ErrWorkspaceClosing
 	}
+	accept := ws.AgentCoordinator.BeginAccepted(msg.SessionID)
+	ws.activeRuns++
 	ws.runWG.Add(1)
 	ws.runMu.Unlock()
 
@@ -106,7 +105,7 @@ func (b *Backend) SendMessage(workspaceID, clientID string, msg proto.AgentMessa
 // non-interactive (agent.WithNonInteractive): the workspace's one
 // coordinator may be another app's interactive one.
 func (b *Backend) runAgent(ws *Workspace, msg proto.AgentMessage, accept *agent.AcceptedRun, nonInteractive bool) {
-	defer ws.runWG.Done()
+	defer ws.endRun()
 	defer accept.Close()
 
 	ctx := ws.ctx

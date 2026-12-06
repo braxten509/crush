@@ -97,6 +97,14 @@ impl AppHandle {
         let _ = out.flush();
     }
 
+    /// Sends a pre-validated single-line JSON result straight to Electron
+    /// without unpacking and repacking it through serde_json::Value.
+    pub fn send_raw_result(&self, id: u64, raw_json: &str) {
+        let mut out = self.0.out.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = writeln!(out, "{{\"t\":\"result\",\"id\":{id},\"ok\":{raw_json}}}");
+        let _ = out.flush();
+    }
+
     /// `event` to every window.
     pub fn emit<S: Serialize>(&self, event: &str, payload: S) -> Result<(), Error> {
         let payload = serde_json::to_value(payload).map_err(|e| Error(e.to_string()))?;
@@ -303,6 +311,8 @@ pub mod async_runtime {
         static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
         RUNTIME.get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .max_blocking_threads(16)
                 .enable_all()
                 .thread_name("crush-desktop-worker")
                 .build()

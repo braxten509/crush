@@ -44,6 +44,37 @@ var (
 	initOnce sync.Once
 	initDone = make(chan struct{})
 
+	// IdleTimeout is how long an unused non-channel MCP server stays running
+	// before its process is closed while keeping its cached tools registered.
+	// A non-positive value disables idle sleeping.
+	IdleTimeout = 5 * time.Minute
+
+	// lazyMu guards on-demand initialization and idle-sleep bookkeeping.
+	lazyMu            sync.Mutex
+	lazyActive        bool
+	lazyTriggered     bool
+	lazyCtx           context.Context
+	lazyCfg           *config.ConfigStore
+	lazyForceStart    []string
+	lazyLocalDisabled []string
+	lazyDone          chan struct{}
+	reaperStop        context.CancelFunc
+
+	dormant      = csync.NewMap[string, bool]()
+	sleeping     = csync.NewMap[string, bool]()
+	lastUsed     = csync.NewMap[string, time.Time]()
+	inFlightMu   sync.Mutex
+	inFlight     = map[*ClientSession]int{}
+	pendingClose = map[*ClientSession]string{}
+	sessionNames = csync.NewMap[*ClientSession, string]()
+
+	// lifecycleMus serializes per-server eligibility checks, generation bumps,
+	// teardown/disable, and session publication without ever being held across
+	// network or subprocess I/O. Lock order: renewLock -> lifecycleLock ->
+	// lazyMu -> inFlightMu.
+	lifecycleMusMu sync.Mutex
+	lifecycleMus   = map[string]*sync.Mutex{}
+
 	// initStarted records whether Initialize has been armed. WaitForInit only
 	// blocks once initialization is expected; coordinators built outside app
 	// startup never arm it and so must not wait forever. initArmedAt anchors
@@ -79,6 +110,11 @@ var (
 // open a local browser; the caller surfaces the authorization URL itself.
 type suppressBrowserKey struct{}
 
+// preserveOnErrorKey marks a wake-from-sleep session creation context so
+// createSession returns connection errors to the caller instead of calling
+// updateState(StateError) and erasing cached tool/prompt/resource schemas.
+type preserveOnErrorKey struct{}
+
 // ArmInit marks that MCP initialization is expected so WaitForInit blocks
 // until it completes. Call this synchronously before launching Initialize in a
 // goroutine; otherwise WaitForInit could observe the not-yet-started state and
@@ -113,8 +149,33 @@ func renewLock(name string) *sync.Mutex {
 	return mu
 }
 
+// lifecycleLock returns the per-server mutex guarding eligibility checks,
+// generation changes, disable/teardown, and session publication.
+func lifecycleLock(name string) *sync.Mutex {
+	lifecycleMusMu.Lock()
+	defer lifecycleMusMu.Unlock()
+	mu, ok := lifecycleMus[name]
+	if !ok {
+		mu = &sync.Mutex{}
+		lifecycleMus[name] = mu
+	}
+	return mu
+}
+
 // Close closes all MCP clients. This should be called during application shutdown.
 func Close(ctx context.Context) error {
+	stopIdleReaper()
+	lazyMu.Lock()
+	lazyActive = false
+	lazyTriggered = false
+	lazyCtx = nil
+	lazyCfg = nil
+	lazyForceStart = nil
+	lazyLocalDisabled = nil
+	lazyDone = nil
+	lazyMu.Unlock()
+	clearLazyMaps()
+
 	var wg sync.WaitGroup
 	for name, session := range sessions.Seq2() {
 		wg.Go(func() {
@@ -141,6 +202,347 @@ func Close(ctx context.Context) error {
 	}
 	broker.Shutdown()
 	return nil
+}
+
+// InitializeLazy registers configured MCP servers without spawning non-channel
+// server processes until EnsureStarted (or an explicit per-server call) needs
+// them. Push-style channel servers still start immediately, and idle
+// non-channel servers are put to sleep after IdleTimeout.
+func InitializeLazy(ctx context.Context, permissions permission.Service, cfg *config.ConfigStore, forceStart, localDisabled []string) {
+	lazyMu.Lock()
+	lazyActive = true
+	lazyTriggered = false
+	lazyCtx = ctx
+	lazyCfg = cfg
+	lazyForceStart = slices.Clone(forceStart)
+	lazyLocalDisabled = slices.Clone(localDisabled)
+	lazyDone = nil
+	lazyMu.Unlock()
+	clearLazyMaps()
+	startIdleReaper(ctx)
+
+	for name, m := range cfg.Config().MCP {
+		if slices.Contains(localDisabled, name) {
+			updateState(name, StateDisabled, nil, nil, Counts{})
+			slog.Debug("Skipping MCP disabled for this repository", "name", name)
+			continue
+		}
+		if m.Disabled {
+			if !slices.Contains(forceStart, name) {
+				updateState(name, StateDisabled, nil, nil, Counts{})
+				slog.Debug("Skipping disabled MCP", "name", name)
+				continue
+			}
+		}
+		if ChannelOptIn(m, cfg.Overrides().EnabledChannels, name) {
+			goInitClient(ctx, cfg, name, m, nil)
+			continue
+		}
+		dormant.Set(name, true)
+	}
+}
+
+// NeedsLazyStart reports whether dormant on-demand MCP servers have not yet
+// finished their initial on-demand startup. Returning true while startup is
+// still in flight lets concurrent built-in turns join the same bounded wait
+// instead of running before MCP tools register.
+func NeedsLazyStart() bool {
+	lazyMu.Lock()
+	defer lazyMu.Unlock()
+	if !lazyActive {
+		return false
+	}
+	if !lazyTriggered {
+		return true
+	}
+	if lazyDone == nil {
+		return false
+	}
+	select {
+	case <-lazyDone:
+		return false
+	default:
+		return true
+	}
+}
+
+// isLocallyDisabled reports whether name was disabled for this repository.
+func isLocallyDisabled(name string) bool {
+	lazyMu.Lock()
+	defer lazyMu.Unlock()
+	return slices.Contains(lazyLocalDisabled, name)
+}
+
+// EnsureStarted starts any dormant on-demand MCP servers once and waits up to
+// InitWaitBudget for them to connect. It is a fast no-op when eager Initialize
+// was used or after on-demand startup has already completed.
+func EnsureStarted(ctx context.Context) error {
+	lazyMu.Lock()
+	if !lazyActive {
+		lazyMu.Unlock()
+		return nil
+	}
+	if !lazyTriggered {
+		lazyTriggered = true
+		cfg := lazyCfg
+		appCtx := lazyCtx
+		done := make(chan struct{})
+		lazyDone = done
+		ArmInit()
+		lazyMu.Unlock()
+
+		type startItem struct {
+			name string
+			cfg  config.MCPConfig
+			gen  uint64
+		}
+		var toStart []startItem
+		if cfg != nil {
+			for name, m := range cfg.Config().MCP {
+				lmu := lifecycleLock(name)
+				lmu.Lock()
+				lazyMu.Lock()
+				locallyOff := slices.Contains(lazyLocalDisabled, name)
+				forced := slices.Contains(lazyForceStart, name)
+				lazyMu.Unlock()
+				if locallyOff || (m.Disabled && !forced) {
+					lmu.Unlock()
+					continue
+				}
+				if info, ok := states.Get(name); ok && (info.State == StateConnected || info.State == StateStarting || info.State == StateDisabled) {
+					lmu.Unlock()
+					continue
+				}
+				dormant.Del(name)
+				gen := currentGen(name)
+				updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
+				lmu.Unlock()
+				toStart = append(toStart, startItem{name: name, cfg: m, gen: gen})
+			}
+		}
+
+		go func() {
+			var wg sync.WaitGroup
+			for _, item := range toStart {
+				wg.Add(1)
+				goInitClientWithGen(appCtx, cfg, item.name, item.cfg, item.gen, &wg)
+			}
+			wg.Wait()
+			// Close initDone before done so callers waiting on EnsureStarted
+			// never race with tests or waiters touching initOnce/initDone.
+			initOnce.Do(func() { close(initDone) })
+			close(done)
+		}()
+
+		return waitDoneWithBudget(ctx, done, InitWaitBudget)
+	}
+	done := lazyDone
+	lazyMu.Unlock()
+	if done == nil {
+		return nil
+	}
+	return waitDoneWithBudget(ctx, done, InitWaitBudget)
+}
+
+func waitDoneWithBudget(ctx context.Context, done <-chan struct{}, budget time.Duration) error {
+	initMu.Lock()
+	armedAt := initArmedAt
+	initMu.Unlock()
+	deadline := armedAt.Add(budget)
+	if armedAt.IsZero() {
+		deadline = time.Now().Add(budget)
+	}
+	waitCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	select {
+	case <-done:
+		return nil
+	case <-waitCtx.Done():
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		slog.Warn("On-demand MCP initialization still pending after wait budget; continuing without unfinished servers", "budget", budget)
+		return nil
+	}
+}
+
+func clearLazyMaps() {
+	for k := range dormant.Seq2() {
+		dormant.Del(k)
+	}
+	for k := range sleeping.Seq2() {
+		sleeping.Del(k)
+	}
+	for k := range lastUsed.Seq2() {
+		lastUsed.Del(k)
+	}
+	inFlightMu.Lock()
+	clear(inFlight)
+	clear(pendingClose)
+	inFlightMu.Unlock()
+	for k := range sessionNames.Seq2() {
+		sessionNames.Del(k)
+	}
+}
+
+func startIdleReaper(ctx context.Context) {
+	stopIdleReaper()
+	timeout := IdleTimeout
+	if timeout <= 0 {
+		return
+	}
+	reaperCtx, cancel := context.WithCancel(ctx)
+	lazyMu.Lock()
+	reaperStop = cancel
+	lazyMu.Unlock()
+	interval := min(timeout/2, 30*time.Second)
+	if interval < time.Second {
+		interval = time.Second
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-reaperCtx.Done():
+				return
+			case now := <-ticker.C:
+				reapIdle(now)
+			}
+		}
+	}()
+}
+
+func stopIdleReaper() {
+	lazyMu.Lock()
+	cancel := reaperStop
+	reaperStop = nil
+	lazyMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// reapIdle closes non-channel MCP sessions that have been idle for at least
+// IdleTimeout while keeping their discovered tool/prompt/resource schemas so
+// the next call wakes them transparently.
+func reapIdle(now time.Time) int {
+	timeout := IdleTimeout
+	if timeout <= 0 {
+		return 0
+	}
+	slept := 0
+	for name, sess := range sessions.Seq2() {
+		if sess == nil || sess.channel {
+			continue
+		}
+		mu := renewLock(name)
+		mu.Lock()
+		lmu := lifecycleLock(name)
+		lmu.Lock()
+		inFlightMu.Lock()
+		cur, stillLive := sessions.Get(name)
+		active := inFlight[cur]
+		last, ok := lastUsed.Get(name)
+		if !stillLive || cur != sess || cur.channel || active > 0 || !ok || now.Sub(last) < timeout {
+			inFlightMu.Unlock()
+			lmu.Unlock()
+			mu.Unlock()
+			continue
+		}
+		// Remove the session and mark sleeping atomically under lifecycleLock +
+		// inFlightMu so no concurrent lease can attach to the closing session.
+		sessions.Del(name)
+		sessionNames.Del(cur)
+		sleeping.Set(name, true)
+		if info, hasState := states.Get(name); hasState && info.Client == cur {
+			info.Client = nil
+			states.Set(name, info)
+		}
+		inFlightMu.Unlock()
+		lmu.Unlock()
+		mu.Unlock()
+		slog.Info("Putting idle MCP server to sleep", "name", name, "idle", now.Sub(last).Truncate(time.Second))
+		closeSession(name, cur)
+		slept++
+	}
+	return slept
+}
+
+func touchLastUsed(name string) {
+	if name == "" {
+		return
+	}
+	inFlightMu.Lock()
+	lastUsed.Set(name, time.Now())
+	inFlightMu.Unlock()
+}
+
+func touchLastUsedLocked(name string) {
+	if name != "" {
+		lastUsed.Set(name, time.Now())
+	}
+}
+
+func recordLazyOverride(name string, disabled bool) {
+	lazyMu.Lock()
+	defer lazyMu.Unlock()
+	if !lazyActive {
+		return
+	}
+	if disabled {
+		if !slices.Contains(lazyLocalDisabled, name) {
+			lazyLocalDisabled = append(lazyLocalDisabled, name)
+		}
+		lazyForceStart = slices.DeleteFunc(lazyForceStart, func(s string) bool { return s == name })
+	} else {
+		lazyLocalDisabled = slices.DeleteFunc(lazyLocalDisabled, func(s string) bool { return s == name })
+		if !slices.Contains(lazyForceStart, name) {
+			lazyForceStart = append(lazyForceStart, name)
+		}
+	}
+}
+
+func isLazyDormantStart(cfg *config.ConfigStore, name string, m config.MCPConfig) bool {
+	lazyMu.Lock()
+	deferred := lazyActive && !lazyTriggered
+	locallyOff := slices.Contains(lazyLocalDisabled, name)
+	lazyMu.Unlock()
+	if !deferred || locallyOff {
+		return false
+	}
+	if ChannelOptIn(m, cfg.Overrides().EnabledChannels, name) {
+		return false
+	}
+	if info, ok := states.Get(name); ok && info.State != StateDisabled {
+		return false
+	}
+	dormant.Set(name, true)
+	return true
+}
+
+func canWakeOnDemand(cfg *config.ConfigStore, name string) bool {
+	if _, isSleeping := sleeping.Get(name); isSleeping {
+		return true
+	}
+	if _, isDormant := dormant.Get(name); !isDormant {
+		return false
+	}
+	if cfg == nil {
+		return false
+	}
+	m, ok := cfg.Config().MCP[name]
+	if !ok {
+		return false
+	}
+	lazyMu.Lock()
+	locallyOff := slices.Contains(lazyLocalDisabled, name)
+	forced := slices.Contains(lazyForceStart, name)
+	lazyMu.Unlock()
+	if locallyOff || (m.Disabled && !forced) {
+		return false
+	}
+	return true
 }
 
 // Initialize initializes MCP clients based on the provided configuration.
@@ -267,8 +669,15 @@ func InitializeSingleForced(ctx context.Context, name string, cfg *config.Config
 	if !exists {
 		return fmt.Errorf("mcp '%s' not found in configuration", name)
 	}
+	lmu := lifecycleLock(name)
+	lmu.Lock()
+	dormant.Del(name)
+	sleeping.Del(name)
+	recordLazyOverride(name, false)
+	gen := currentGen(name)
+	lmu.Unlock()
 
-	return initClient(ctx, cfg, name, m, currentGen(name), cfg.Resolver())
+	return initClient(ctx, cfg, name, m, gen, cfg.Resolver())
 }
 
 // persistOAuthToken saves the OAuth token from a session to the global
@@ -286,7 +695,10 @@ func SetConfigDisabled(ctx context.Context, cfg *config.ConfigStore, scope confi
 	if localOverride {
 		return nil
 	}
-	return SetLocalDisabled(ctx, cfg, name, disabled)
+	if disabled {
+		return DisableSingle(cfg, name)
+	}
+	return InitializeSingle(ctx, name, cfg)
 }
 
 // SetLocalDisabled applies a repository-scoped toggle to the running
@@ -294,18 +706,38 @@ func SetConfigDisabled(ctx context.Context, cfg *config.ConfigStore, scope confi
 // its config entry is disabled. Persisting the override is the caller's job.
 func SetLocalDisabled(ctx context.Context, cfg *config.ConfigStore, name string, disabled bool) error {
 	if disabled {
-		return DisableSingle(cfg, name)
+		return disableSingle(cfg, name, true)
 	}
 	return InitializeSingleForced(ctx, name, cfg)
 }
 
 // DisableSingle disables and closes a single MCP client by name.
 func DisableSingle(cfg *config.ConfigStore, name string) error {
-	// teardown bumps the generation, invalidating any in-flight connect, and
-	// the StateDisabled transition clears the recorded config so a later
-	// re-enable (even with an unchanged config) is seen as new and restarts.
-	teardown(name)
+	return disableSingle(cfg, name, false)
+}
+
+func disableSingle(cfg *config.ConfigStore, name string, localOverride bool) error {
+	// Record any repository-scoped override, bump the generation, detach the
+	// live session, and mark StateDisabled atomically under lifecycleLock(name)
+	// so no concurrent EnsureStarted, Reinitialize, or connectAndRegister can
+	// publish a session after disable.
+	lmu := lifecycleLock(name)
+	lmu.Lock()
+	lazyMu.Lock()
+	if lazyActive {
+		if localOverride && !slices.Contains(lazyLocalDisabled, name) {
+			lazyLocalDisabled = append(lazyLocalDisabled, name)
+		}
+		lazyForceStart = slices.DeleteFunc(lazyForceStart, func(s string) bool { return s == name })
+	}
+	lazyMu.Unlock()
+	oldSess := detachServerLocked(name)
 	updateState(name, StateDisabled, nil, nil, Counts{})
+	lmu.Unlock()
+
+	if oldSess != nil {
+		closeSession(name, oldSess)
+	}
 	slog.Info("Disabled MCP client", "name", name)
 	return nil
 }

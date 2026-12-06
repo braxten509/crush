@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -157,6 +158,188 @@ func (q *Queries) ListTreeMessages(ctx context.Context, sessionID string) ([]Mes
 		result = append(result, m)
 	}
 	return result, rows.Err()
+}
+
+const selectMessageCols = `SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings FROM messages`
+
+// ListTreeMessagesPage fetches only the requested page of the active ancestry
+// without reading message parts for older messages outside the page.
+// Its slicing matches server.pageMessages: strictly older than before (when
+// set), then about the last N messages, extending back up to N more to start
+// on a user message when one is near.
+func (q *Queries) ListTreeMessagesPage(ctx context.Context, sessionID string, last int, before string) ([]Message, error) {
+	rows, err := q.db.QueryContext(ctx, treePath+`SELECT p.message_id, m.role FROM path p JOIN messages m ON m.id=p.message_id WHERE m.session_id=? ORDER BY p.depth DESC`, sessionID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	type pathEntry struct {
+		id   string
+		role string
+	}
+	var entries []pathEntry
+	for rows.Next() {
+		var e pathEntry
+		if err := rows.Scan(&e.id, &e.role); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		entries = append(entries, e)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	if before != "" {
+		i := slices.IndexFunc(entries, func(e pathEntry) bool { return e.id == before })
+		if i < 0 {
+			return nil, nil
+		}
+		entries = entries[:i]
+	}
+	if last > 0 && len(entries) > last {
+		start := len(entries) - last
+		chosen := start
+		for i := start; i >= 0 && i >= start-last; i-- {
+			if entries[i].role == "user" {
+				chosen = i
+				break
+			}
+		}
+		entries = entries[chosen:]
+	}
+	if len(entries) == 0 {
+		return nil, nil
+	}
+
+	byID := make(map[string]Message, len(entries))
+	const chunkSize = 500
+	for start := 0; start < len(entries); start += chunkSize {
+		end := min(start+chunkSize, len(entries))
+		chunk := entries[start:end]
+		args := make([]any, len(chunk))
+		placeholders := make([]string, len(chunk))
+		for i, e := range chunk {
+			args[i] = e.id
+			placeholders[i] = "?"
+		}
+		query := selectMessageCols + ` WHERE id IN (` + strings.Join(placeholders, ",") + `)`
+		mrows, err := q.db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		for mrows.Next() {
+			var m Message
+			if err := mrows.Scan(&m.ID, &m.SessionID, &m.Role, &m.Parts, &m.Model, &m.CreatedAt, &m.UpdatedAt, &m.FinishedAt, &m.Provider, &m.IsSummaryMessage, &m.PrismModelID, &m.PrismModelName, &m.PrismHypercreditSavings, &m.PrismDollarSavings); err != nil {
+				mrows.Close()
+				return nil, err
+			}
+			byID[m.ID] = m
+		}
+		if err := mrows.Err(); err != nil {
+			mrows.Close()
+			return nil, err
+		}
+		mrows.Close()
+	}
+
+	result := make([]Message, 0, len(entries))
+	for _, e := range entries {
+		if m, ok := byID[e.id]; ok {
+			result = append(result, m)
+		}
+	}
+	return result, nil
+}
+
+// ListTreeUserMessages returns up to limit user messages on the active
+// ancestry, newest first, without loading tool or assistant payloads.
+func (q *Queries) ListTreeUserMessages(ctx context.Context, sessionID string, limit int) ([]Message, error) {
+	rows, err := q.db.QueryContext(ctx, treePath+`SELECT m.id, m.session_id, m.role, m.parts, m.model, m.created_at, m.updated_at, m.finished_at, m.provider, m.is_summary_message, m.prism_model_id, m.prism_model_name, m.prism_hypercredit_savings, m.prism_dollar_savings FROM messages m JOIN path p ON p.message_id=m.id WHERE m.session_id=? AND m.role='user' ORDER BY p.depth ASC LIMIT ?`, sessionID, sessionID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []Message
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.Role, &m.Parts, &m.Model, &m.CreatedAt, &m.UpdatedAt, &m.FinishedAt, &m.Provider, &m.IsSummaryMessage, &m.PrismModelID, &m.PrismModelName, &m.PrismHypercreditSavings, &m.PrismDollarSavings); err != nil {
+			return nil, err
+		}
+		result = append(result, m)
+	}
+	return result, rows.Err()
+}
+
+// GetLastTreeAssistantMessage returns the newest non-summary assistant message
+// on the active ancestry without loading earlier messages.
+func (q *Queries) GetLastTreeAssistantMessage(ctx context.Context, sessionID string) (Message, error) {
+	var m Message
+	err := q.db.QueryRowContext(ctx, treePath+`SELECT m.id, m.session_id, m.role, m.parts, m.model, m.created_at, m.updated_at, m.finished_at, m.provider, m.is_summary_message, m.prism_model_id, m.prism_model_name, m.prism_hypercredit_savings, m.prism_dollar_savings FROM messages m JOIN path p ON p.message_id=m.id WHERE m.session_id=? AND m.role='assistant' AND m.is_summary_message=0 ORDER BY p.depth ASC LIMIT 1`, sessionID, sessionID).
+		Scan(&m.ID, &m.SessionID, &m.Role, &m.Parts, &m.Model, &m.CreatedAt, &m.UpdatedAt, &m.FinishedAt, &m.Provider, &m.IsSummaryMessage, &m.PrismModelID, &m.PrismModelName, &m.PrismHypercreditSavings, &m.PrismDollarSavings)
+	return m, err
+}
+
+// ListTreeMessagesUpTo returns the ancestry ending at headMessageID in path
+// order, even if the session's active head has since moved to another branch.
+func (q *Queries) ListTreeMessagesUpTo(ctx context.Context, sessionID, headMessageID string) ([]Message, error) {
+	const pathUpTo = `WITH RECURSIVE path(message_id,parent_id,depth) AS (
+ SELECT n.message_id,n.parent_id,0 FROM tree_nodes n WHERE n.session_id=? AND n.message_id=?
+ UNION ALL SELECT n.message_id,n.parent_id,p.depth+1 FROM tree_nodes n JOIN path p ON n.message_id=p.parent_id
+) `
+	query := strings.Replace(listMessagesBySession, "FROM messages", "FROM messages JOIN path ON path.message_id=messages.id", 1)
+	query = strings.Replace(query, "ORDER BY created_at ASC", "ORDER BY path.depth DESC", 1)
+	rows, err := q.db.QueryContext(ctx, pathUpTo+query, sessionID, headMessageID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []Message
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.Role, &m.Parts, &m.Model, &m.CreatedAt, &m.UpdatedAt, &m.FinishedAt, &m.Provider, &m.IsSummaryMessage, &m.PrismModelID, &m.PrismModelName, &m.PrismHypercreditSavings, &m.PrismDollarSavings); err != nil {
+			return nil, err
+		}
+		result = append(result, m)
+	}
+	return result, rows.Err()
+}
+
+// HasUnresolvedTreeToolCall reports whether any assistant message on the active
+// ancestry (finished or unfinished) has a tool_call without a matching
+// tool_result on the active ancestry, without loading message parts into Go.
+func (q *Queries) HasUnresolvedTreeToolCall(ctx context.Context, sessionID string) (bool, error) {
+	var found int
+	const query = `WITH RECURSIVE path(message_id,parent_id,depth) AS (
+ SELECT n.message_id,n.parent_id,0 FROM tree_nodes n JOIN tree_heads h ON h.message_id=n.message_id WHERE h.session_id=?
+ UNION ALL SELECT n.message_id,n.parent_id,p.depth+1 FROM tree_nodes n JOIN path p ON n.message_id=p.parent_id
+),
+calls(id) AS (
+ SELECT json_extract(tc.value, '$.data.id')
+ FROM path p
+ JOIN messages m ON m.id = p.message_id
+ JOIN json_each(m.parts) tc
+ WHERE m.session_id = ? AND m.role = 'assistant'
+   AND instr(m.parts, '"tool_call"') > 0
+   AND json_extract(tc.value, '$.type') = 'tool_call'
+),
+results(id) AS (
+ SELECT json_extract(tr.value, '$.data.tool_call_id')
+ FROM path p
+ JOIN messages m ON m.id = p.message_id
+ JOIN json_each(m.parts) tr
+ WHERE m.session_id = ?
+   AND instr(m.parts, '"tool_result"') > 0
+   AND json_extract(tr.value, '$.type') = 'tool_result'
+)
+SELECT EXISTS(
+ SELECT 1 FROM calls
+ WHERE coalesce(id, '') != ''
+   AND id NOT IN (SELECT id FROM results WHERE id IS NOT NULL)
+)`
+	err := q.db.QueryRowContext(ctx, query, sessionID, sessionID, sessionID).Scan(&found)
+	return found != 0, err
 }
 
 type TreePreview struct {

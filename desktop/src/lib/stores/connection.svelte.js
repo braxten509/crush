@@ -3,12 +3,19 @@
 // reads that seed the other stores (START-007). Importing it loads every
 // store, so all their event handlers are registered before the first batch.
 import { untrack } from "svelte";
-import { app_info, engine_leave_folder, engine_open, engine_open_folder, engine_retry, engine_show_folder } from "../engine/commands.js";
+import {
+  api as engineApi,
+  app_info,
+  engine_leave_folder,
+  engine_open,
+  engine_retry,
+  engine_show_folder,
+} from "../engine/commands.js";
 import { onEvent } from "../engine/events.js";
 import { probeSection } from "../probe.js";
 import { accountPollConnected } from "./accountmeters.svelte.js";
 import { loadLimits, startLimitsPoll, stopLimitsPoll } from "./limits.svelte.js";
-import { listFolders, onFolderDropped } from "./listfolders.svelte.js";
+import { onFolderDropped } from "./listfolders.svelte.js";
 import "./messages.svelte.js";
 import "./prompts.svelte.js";
 import { busy, loadSessions, openLaunchChat, sessions, setJoinWait, showLanding } from "./sessions.svelte.js";
@@ -23,8 +30,8 @@ export const conn = $state({
   engine: null, // Ensured
   clientId: "",
   project: { cwd: "", path: "", dataDir: "", name: "" },
-  // Every folder this window keeps joined, by cleaned path: one engine link
-  // each, so a chat of any of them answers at once (owner, 2026-10-22).
+  // Every folder this window keeps joined, by cleaned path: at most
+  // MAX_WARM_FOLDERS stay joined so idle projects can exit (owner, 2026-12-05).
   // { [dir]: { clientId, workspace, engine, name } }
   folders: {},
   notices: [], // [{kind, text, at}] the connection notices shown, newest last (the probe's list)
@@ -39,6 +46,18 @@ export const conn = $state({
 
 const NOTICE_LIMIT = 20;
 const STARTING_DELAY_MS = 400;
+// Keep the shown folder plus the previous one warm for instant switching;
+// older idle folders leave so their engines can shut down.
+const MAX_WARM_FOLDERS = 2;
+const BUSY_CHECK_TIMEOUT_MS = 1500;
+const WARM_RECHECK_MS = 30_000;
+const BUSY_TIMEOUT = Symbol("busy-timeout");
+const warmOrder = []; // cleaned folder keys, oldest first
+const leaving = new Map(); // cleaned folder key → in-flight leave promise
+const pendingDrops = new Set(); // dropped folders waiting to become idle before leaving
+let warmRecheckTimer = null;
+let trimming = false;
+let trimAgain = false;
 
 function plainError(error) {
   if (error && typeof error === "object" && typeof error.message === "string") {
@@ -90,7 +109,12 @@ function applyOpen(opened) {
     dataDir: opened?.workspace?.data_dir || opened?.engine?.data_dir || "",
     name: baseName(path),
   };
-  remember(opened, cwd);
+  const key = remember(opened, cwd);
+  if (key) {
+    pendingDrops.delete(key);
+    touchWarm(key);
+    trimWarmFolders();
+  }
   // The 5.2 notices (engine-design.md:545-550): the first window on a
   // project fixed its folder.
   const joined = [];
@@ -113,10 +137,22 @@ function remember(opened, dir) {
   return key;
 }
 
-// Whether this window keeps `dir` joined.
-export function joinedFolder(dir) {
+// Resolves dir (or an alias matching a joined folder's workspace.path) to the
+// canonical key stored in conn.folders or leaving.
+function resolveFolderKey(dir) {
   const key = cleanDir(dir);
-  return key !== "" && conn.folders[key] !== undefined;
+  if (!key) return "";
+  if (conn.folders[key] !== undefined || leaving.has(key)) return key;
+  for (const [existing, entry] of Object.entries(conn.folders)) {
+    if (sameFolder(entry?.workspace?.path, key)) return existing;
+  }
+  return key;
+}
+
+// Whether this window keeps `dir` joined (excluding folders mid-leave).
+export function joinedFolder(dir) {
+  const key = resolveFolderKey(dir);
+  return key !== "" && conn.folders[key] !== undefined && !leaving.has(key);
 }
 
 function quietly(promise, what) {
@@ -176,7 +212,6 @@ async function join() {
   joinedOnce = true;
   mustJoin = false;
   pollLimits();
-  joinListFolders();
   await seed();
   return true;
 }
@@ -264,6 +299,11 @@ export async function switchFolder(dir, { keepShown = false, chatId = "" } = {})
 // (dropping the folder shown longest ago when the cap is full), then makes it
 // the one the page reads.
 async function showFolder(dir) {
+  const key = resolveFolderKey(dir);
+  // If this folder (or its canonical alias) is currently leaving, wait for that
+  // leave to finish before re-joining so the engine claim is cleanly handed over.
+  const pendingLeave = key ? leaving.get(key) : null;
+  if (pendingLeave) await pendingLeave.catch(() => {});
   let opened;
   try {
     opened = await engine_show_folder(dir);
@@ -285,50 +325,159 @@ export function inFolder(dir) {
   return sameFolder(dir, conn.project.path || conn.project.cwd);
 }
 
-// Every folder in the left list joins and stays until explicitly closed.
-let joins = Promise.resolve();
-function joinListFolders() {
-  joins = joins.then(joinMissingFolders).catch(() => {});
-  return joins;
+function isShownKey(key) {
+  return sameFolder(key, conn.project.cwd) || sameFolder(key, conn.project.path);
 }
 
-async function joinMissingFolders() {
-  if (conn.state !== "connected") return;
-  const here = conn.project.path || conn.project.cwd;
-  const missing = listFolders.dirs.filter((dir) => cleanDir(dir) !== "" && !sameFolder(dir, here) && !joinedFolder(dir));
-  for (const dir of missing.reverse()) {
-    try {
-      remember(await engine_open_folder(dir), dir);
-    } catch (error) {
-      console.error(`could not keep ${dir} joined`, error?.message ?? error);
-    }
-  }
+function touchWarm(key) {
+  const idx = warmOrder.indexOf(key);
+  if (idx >= 0) warmOrder.splice(idx, 1);
+  warmOrder.push(key);
 }
 
-// A folder taken off the left list (its ×, here or in another window) lets
-// its engine link go; the one shown stays until the window closes.
-async function leaveFolder(dir) {
-  if (!joinedFolder(dir) || inFolder(dir)) return;
+function dropWarm(key) {
+  const idx = warmOrder.indexOf(key);
+  if (idx >= 0) warmOrder.splice(idx, 1);
+}
+
+function activeWarmCount() {
+  return Object.keys(conn.folders).filter((k) => !leaving.has(k)).length;
+}
+
+function clearWarmRecheck() {
+  if (!warmRecheckTimer) return;
+  clearTimeout(warmRecheckTimer);
+  warmRecheckTimer = null;
+}
+
+function scheduleWarmRecheck() {
+  if (warmRecheckTimer) return;
+  warmRecheckTimer = setTimeout(() => {
+    warmRecheckTimer = null;
+    trimWarmFolders();
+  }, WARM_RECHECK_MS);
+  warmRecheckTimer?.unref?.();
+}
+
+async function isFolderBusy(key) {
+  let timer;
+  const late = new Promise((done) => (timer = setTimeout(() => done(BUSY_TIMEOUT), BUSY_CHECK_TIMEOUT_MS)));
+  let outcome;
   try {
-    await engine_leave_folder(dir);
-    delete conn.folders[cleanDir(dir)];
-  } catch (error) {
-    console.error(`could not let ${dir} go`, error?.message ?? error);
+    outcome = await Promise.race([
+      engineApi("GET", "/v1/engine", undefined, undefined, undefined, key)
+        .then((info) => ({ ok: true, info }))
+        .catch((error) => ({ ok: false, error })),
+      late,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+  // Fail closed on timeout or unexpected errors so a slow or busy engine is
+  // never dropped from close-prompt work counts or server controls.
+  if (outcome === BUSY_TIMEOUT) return true;
+  if (!outcome.ok) {
+    const code = outcome.error?.code ?? "";
+    return code !== "not_found" && code !== "route_not_allowed";
+  }
+  const info = outcome.info;
+  if (!info || typeof info !== "object") return false;
+  return (
+    (Number(info.busy_chats) || 0) > 0 ||
+    (Number(info.running_helpers) || 0) > 0 ||
+    (Number(info.waiting_chats) || 0) > 0
+  );
+}
+
+// Keep at most MAX_WARM_FOLDERS joined and retire any folders removed from the
+// sidebar once idle. Folders with active chats/helpers (or failed status/leave
+// checks) stay tracked and recheck until idle so close prompts and server
+// controls keep seeing them.
+async function trimWarmFolders() {
+  if (trimming) {
+    trimAgain = true;
+    return;
+  }
+  trimming = true;
+  try {
+    do {
+      trimAgain = false;
+      let needsRecheck = false;
+      for (const key of [...pendingDrops]) {
+        if (!conn.folders[key]) {
+          pendingDrops.delete(key);
+          continue;
+        }
+        if (isShownKey(key) || leaving.has(key)) continue;
+        if (await isFolderBusy(key)) {
+          needsRecheck = true;
+          continue;
+        }
+        if (!conn.folders[key] || isShownKey(key) || leaving.has(key) || !pendingDrops.has(key)) continue;
+        if (!(await leaveFolder(key))) needsRecheck = true;
+      }
+      for (const key of [...warmOrder]) {
+        if (activeWarmCount() <= MAX_WARM_FOLDERS) break;
+        if (!conn.folders[key] || isShownKey(key) || leaving.has(key)) continue;
+        if (await isFolderBusy(key)) {
+          needsRecheck = true;
+          continue;
+        }
+        if (activeWarmCount() <= MAX_WARM_FOLDERS) break;
+        if (!conn.folders[key] || isShownKey(key) || leaving.has(key)) continue;
+        if (!(await leaveFolder(key))) needsRecheck = true;
+      }
+      if (needsRecheck && (pendingDrops.size > 0 || activeWarmCount() > MAX_WARM_FOLDERS)) {
+        scheduleWarmRecheck();
+      } else {
+        clearWarmRecheck();
+      }
+    } while (trimAgain);
+  } finally {
+    trimming = false;
   }
 }
 
-onFolderDropped(leaveFolder);
+// Lets an idle non-shown folder's engine link go. conn.folders[key] is removed
+// only after Rust confirms the leave so failed or uncertain retirements stay
+// tracked accurately.
+async function leaveFolder(dir) {
+  const key = resolveFolderKey(dir);
+  if (!key || !conn.folders[key] || isShownKey(key)) return true;
+  if (leaving.has(key)) return leaving.get(key);
+  const task = (async () => {
+    try {
+      await engine_leave_folder(key);
+      if (!isShownKey(key)) {
+        pendingDrops.delete(key);
+        dropWarm(key);
+        delete conn.folders[key];
+      }
+      return true;
+    } catch (error) {
+      console.error(`could not let ${key} go`, error?.message ?? error);
+      if (conn.folders[key] && !warmOrder.includes(key)) {
+        warmOrder.unshift(key);
+      }
+      return false;
+    } finally {
+      if (leaving.get(key) === task) leaving.delete(key);
+    }
+  })();
+  leaving.set(key, task);
+  return task;
+}
 
-// A folder a chat is opened in joins as the left list grows, so every folder
-// the list keeps is live whether or not it has been shown.
-$effect.root(() => {
-  $effect(() => {
-    const connected = conn.state === "connected";
-    const dirs = listFolders.dirs.length; // read, so a new folder runs this
-    if (!connected || dirs === 0) return;
-    untrack(() => joinListFolders());
-  });
-});
+// A folder taken off the left list queues for leave once idle (so busy work
+// stays visible to close prompts and server controls until it finishes).
+function dropListedFolder(dir) {
+  const key = resolveFolderKey(dir);
+  if (!key || !conn.folders[key] || isShownKey(key)) return;
+  pendingDrops.add(key);
+  trimWarmFolders();
+}
+
+onFolderDropped(dropListedFolder);
 
 
 // The failed notice (SIDE-030, internal/ui/model/agent_events.go:39-41).

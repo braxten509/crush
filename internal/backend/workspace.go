@@ -77,9 +77,10 @@ type Workspace struct {
 	// closing is set by Shutdown so no new runs are accepted once
 	// teardown has begun. runWG tracks dispatched agent goroutines
 	// so Shutdown can wait for them to return before app cleanup.
-	runMu   sync.Mutex
-	closing bool
-	runWG   sync.WaitGroup
+	runMu      sync.Mutex
+	closing    bool
+	activeRuns int
+	runWG      sync.WaitGroup
 
 	// clientsMu guards clients. It is held only briefly (no IO).
 	clientsMu sync.Mutex
@@ -168,6 +169,13 @@ func (w *Workspace) invokeShutdown() {
 // CancelAll is idempotent, so the second call inside app.App.Shutdown
 // is harmless; the important guarantee is that cancel -> CancelAll ->
 // runWG.Wait completes before the embedded cleanup touches the DB.
+func (w *Workspace) endRun() {
+	w.runMu.Lock()
+	w.activeRuns--
+	w.runMu.Unlock()
+	w.runWG.Done()
+}
+
 func (w *Workspace) Shutdown() {
 	w.runMu.Lock()
 	w.closing = true

@@ -100,6 +100,7 @@ type savedReturn struct {
 // savedPrompt is a prompt waiting behind a chat's turn.
 type savedPrompt struct {
 	QuestionMessageID string               `json:"question_message_id,omitempty"`
+	FallbackContinue  bool                 `json:"fallback_continue,omitempty"`
 	SessionID         string               `json:"session_id"`
 	Prompt            string               `json:"prompt"`
 	Attachments       []message.Attachment `json:"attachments,omitempty"`
@@ -265,7 +266,7 @@ func (c *coordinator) waitSender(w savedWait) func() {
 	if w.Kind == waitKindFallback {
 		return func() { c.continueFallbackWait(w) }
 	}
-	return func() { c.sendContinue(w.SessionID) }
+	return func() { c.sendContinue(w.SessionID, w.Kind == waitKindContinue) }
 }
 
 // continueFallbackWait moves a chat whose wait ended to the block it waited
@@ -292,7 +293,7 @@ func (c *coordinator) continueFallbackWait(w savedWait) {
 		c.waitForRoom(ctx, w.SessionID, route, b)
 		return
 	}
-	c.sendContinue(w.SessionID)
+	c.sendContinue(w.SessionID, false)
 }
 
 // saveFallbackMemory saves the accounts the order counted as out and the
@@ -405,7 +406,11 @@ func (c *coordinator) restorePrompt(sessionID string, p savedPrompt) error {
 		defer accept.Close()
 		accept.questionMessageID = p.QuestionMessageID
 	}
-	_, err := c.RunAccepted(context.Background(), accept, sessionID, p.Prompt, p.Attachments...)
+	ctx := context.Background()
+	if p.FallbackContinue {
+		ctx = message.WithFallbackContinue(ctx)
+	}
+	_, err := c.RunAccepted(ctx, accept, sessionID, p.Prompt, p.Attachments...)
 	return err
 }
 
@@ -520,7 +525,7 @@ func (h *taskHub) writeQueues(release bool) {
 				slog.Warn("Not saving a queued prompt whose files are too big", "session_id", sessionID, "bytes", size)
 				continue
 			}
-			entries = append(entries, savedPrompt{SessionID: sessionID, Prompt: p.Prompt, Attachments: p.Attachments, QuestionMessageID: p.QuestionMessageID, Owner: owner})
+			entries = append(entries, savedPrompt{SessionID: sessionID, Prompt: p.Prompt, Attachments: p.Attachments, QuestionMessageID: p.QuestionMessageID, FallbackContinue: p.FallbackContinue, Owner: owner})
 		}
 	}
 	slices.SortStableFunc(entries, func(a, b savedPrompt) int {

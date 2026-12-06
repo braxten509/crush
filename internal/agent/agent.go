@@ -80,6 +80,9 @@ type SessionAgentCall struct {
 	RunID             string
 	Channel           string
 	HiddenUserMessage bool
+	// FallbackContinue marks the "continue" the fallback order sends after
+	// moving the chat to another model (TextContent.Fallback).
+	FallbackContinue bool
 	// ProgressUpdateRequired marks Crush's hidden nudge. The agent must
 	// produce visible text before another tool call can run.
 	ProgressUpdateRequired bool

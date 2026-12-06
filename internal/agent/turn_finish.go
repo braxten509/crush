@@ -78,6 +78,9 @@ func (t *turn) handleStreamError(result *fantasy.AgentResult, err error) (*fanta
 		}
 	}
 	t.currentAssistant.AddFinish(reason, title, details)
+	if reason == message.FinishReasonError && fallbackHolds(a.cfg, t.chatModel.ModelCfg) && (isUsageLimit(err) || agyNeedsSignIn(err)) {
+		t.currentAssistant.MarkFallbackPending()
+	}
 	// Note: we use the cleanup context here because the genCtx has been
 	// cancelled.
 	updateErr := a.messages.Update(cleanupCtx, *t.currentAssistant)
@@ -333,6 +336,7 @@ func (t *turn) queueFallbackContinuation(settings SessionAgentCall, start config
 	next.PresencePenalty = settings.PresencePenalty
 	next.OnAuthRefresh = settings.OnAuthRefresh
 	next.Prompt = limitRetryPrompt
+	next.FallbackContinue = true
 	next.Attachments = nil
 	next.NotRecallable = true
 	next.userMessagesCreated = false

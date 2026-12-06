@@ -35,7 +35,7 @@ func MessageFromDomain(m message.Message) Message {
 func partFromDomain(p message.ContentPart) ContentPart {
 	switch v := p.(type) {
 	case message.TextContent:
-		return TextContent{Text: v.Text, Hidden: v.Hidden, SubmissionID: v.SubmissionID}
+		return TextContent{Text: v.Text, Hidden: v.Hidden, Fallback: v.Fallback, SubmissionID: v.SubmissionID}
 	case message.ReasoningContent:
 		return ReasoningContent{
 			Thinking:   v.Thinking,
@@ -69,6 +69,8 @@ func partFromDomain(p message.ContentPart) ContentPart {
 			Details:               v.Details,
 			EstimatedCodexCredits: v.EstimatedCodexCredits,
 			CodexCreditSessionID:  v.CodexCreditSessionID,
+			Fallback:              v.Fallback,
+			FallbackPending:       v.FallbackPending,
 		}
 	case message.ImageURLContent:
 		return ImageURLContent{URL: v.URL, Detail: v.Detail}
@@ -124,7 +126,7 @@ func MessageToDomain(m Message) message.Message {
 func partToDomain(p ContentPart) message.ContentPart {
 	switch v := p.(type) {
 	case TextContent:
-		return message.TextContent{Text: v.Text, Hidden: v.Hidden, SubmissionID: v.SubmissionID}
+		return message.TextContent{Text: v.Text, Hidden: v.Hidden, Fallback: v.Fallback, SubmissionID: v.SubmissionID}
 	case ReasoningContent:
 		return message.ReasoningContent{
 			Thinking:   v.Thinking,
@@ -158,6 +160,8 @@ func partToDomain(p ContentPart) message.ContentPart {
 			Details:               v.Details,
 			EstimatedCodexCredits: v.EstimatedCodexCredits,
 			CodexCreditSessionID:  v.CodexCreditSessionID,
+			Fallback:              v.Fallback,
+			FallbackPending:       v.FallbackPending,
 		}
 	case ImageURLContent:
 		return message.ImageURLContent{URL: v.URL, Detail: v.Detail}

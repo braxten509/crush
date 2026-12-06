@@ -14,8 +14,8 @@ describe("columns", () => {
 
   it("remembers widths", () => {
     const store = memory();
-    saveColumns(store, { left: 300, right: 400 });
-    expect(loadColumns(store)).toEqual({ left: 300, right: 400 });
+    saveColumns(store, { left: 300, right: 450 });
+    expect(loadColumns(store)).toEqual({ left: 300, right: 450 });
   });
 
   it("drags the left divider right to widen the chat list", () => {

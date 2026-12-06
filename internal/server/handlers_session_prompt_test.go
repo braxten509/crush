@@ -2,17 +2,17 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/remote"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -36,17 +36,15 @@ func waitForMark(t *testing.T, events <-chan any, want proto.PromptPending) {
 	}
 }
 
-// TestPromptPendingReachesEveryApp: a turn in chat C asks for a permission.
+// TestPromptPendingReachesEveryApp: a turn in chat C asks a question.
 // Both apps' streams get the mark, also the app viewing chat D; it clears
-// after a grant, and again after a turn that asks is cancelled. The phone
+// after an answer, and again after a turn that asks is cancelled. The phone
 // hub, which reads the engine's Source, never gets it.
 func TestPromptPendingReachesEveryApp(t *testing.T) {
 	h := modelHarness(t)
 	project := t.TempDir()
 	var chatHash atomic.Value
 	chatHash.Store("")
-	note := filepath.Join(project, "note.txt")
-	var writes atomic.Int32
 	m := newChatModel(t, func(r chatRequest) chatAnswer {
 		switch {
 		case r.title || r.sessionHash != chatHash.Load():
@@ -54,9 +52,7 @@ func TestPromptPendingReachesEveryApp(t *testing.T) {
 		case r.lastRole == "tool":
 			return chatAnswer{text: "done"}
 		default:
-			// New content each time: a write that changes nothing asks
-			// for no permission.
-			return chatAnswer{toolName: "write", toolArgs: fmt.Sprintf(`{"file_path":%q,"content":"note %d"}`, note, writes.Add(1))}
+			return chatAnswer{toolName: tools.QuestionToolName, toolArgs: `{"questions":[{"type":"yes_no","question":"Continue?","description":"Asks whether to continue."}]}`}
 		}
 	})
 	ws, _ := newModelWorkspace(t, h, m, project)
@@ -131,26 +127,27 @@ func TestPromptPendingReachesEveryApp(t *testing.T) {
 	}
 	expect := func(pending bool) {
 		t.Helper()
-		want := proto.PromptPending{SessionID: chatC.ID, Kind: "permission", Pending: pending}
+		want := proto.PromptPending{SessionID: chatC.ID, Kind: "question", Pending: pending}
 		for _, events := range streams {
 			waitForMark(t, events, want)
 		}
 	}
 
-	send("write the note")
+	send("ask a question")
 	expect(true)
-	req, ok := ws.Permissions.ActiveRequest()
+	req, ok := ws.Questions.Pending()
 	require.True(t, ok)
 	require.Equal(t, chatC.ID, req.SessionID)
-	require.True(t, ws.Permissions.Grant(req))
+	require.Len(t, req.Questions, 1)
+	yes := true
+	require.True(t, ws.Questions.AnswerBatch(req.ID, []question.Answer{{QuestionID: req.Questions[0].ID, Yes: &yes}}))
 	expect(false)
 	agentPath := "/v1/workspaces/" + ws.ID + "/agent/sessions/" + chatC.ID
 	require.Eventually(t, func() bool {
 		return !callAPI[proto.AgentSession](t, h, http.MethodGet, agentPath, nil).IsBusy
-	}, 30*time.Second, 50*time.Millisecond, "the granted turn finishes")
-	require.FileExists(t, note)
+	}, 30*time.Second, 50*time.Millisecond, "the answered turn finishes")
 
-	send("write it again")
+	send("ask again")
 	expect(true)
 	status, body = doAPI(t, h, http.MethodPost, agentPath+"/cancel", nil)
 	require.Equal(t, http.StatusOK, status, string(body))

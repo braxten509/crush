@@ -411,11 +411,12 @@ func (h *taskHub) startRun(ctx context.Context, release func(), t *Task, sub Ses
 				nextPrompt = prompt
 			}
 			result, err = runSubAgentReport(runCtx, next.sub, SessionAgentCall{
-				SessionID:       t.ChildID,
-				Prompt:          nextPrompt,
-				MaxOutputTokens: subAgentMaxTokens(next.model),
-				NonInteractive:  true,
-				ProviderOptions: getProviderOptions(next.model, next.provider),
+				SessionID:        t.ChildID,
+				Prompt:           nextPrompt,
+				FallbackContinue: result != nil,
+				MaxOutputTokens:  subAgentMaxTokens(next.model),
+				NonInteractive:   true,
+				ProviderOptions:  getProviderOptions(next.model, next.provider),
 			})
 		}
 		result, err = h.awaitChatMessages(runCtx, t.ID, result, err)

@@ -281,6 +281,7 @@ func (c *coordinator) runTurn(ctx context.Context, accept *AcceptedRun, report *
 	call.Report = report
 	call.HostContext = c.hostContext.Get()
 	call.HiddenUserMessage = message.HiddenUserMessage(ctx)
+	call.FallbackContinue = message.FallbackContinue(ctx)
 	call.CLIContinue = ctx.Value(cliContinueKey{}) != nil
 	call.CheckIn = ctx.Value(checkInKey{}) != nil
 	call.Attachments = attachments
@@ -336,6 +337,7 @@ func (c *coordinator) runTurn(ctx context.Context, accept *AcceptedRun, report *
 		nextCall.RunID = runID
 		nextCall.Channel = channel
 		nextCall.Prompt = limitRetryPrompt
+		nextCall.FallbackContinue = true
 		nextCall.HostContext = c.hostContext.Get()
 		nextCall.OnComplete = onComplete
 		nextCall.NonInteractive = true

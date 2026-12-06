@@ -65,6 +65,7 @@
   import { footerProviders } from "../../lib/models/providers.js";
   import { modelData, refreshModels } from "../../lib/models/store.svelte.js";
   import { focusTray } from "../../lib/tray.js";
+  import { seamless } from "../../lib/stores/seamless.svelte.js";
   import { markFresh } from "./ItemFrame.svelte";
   import VirtualList from "./VirtualList.svelte";
 
@@ -134,6 +135,7 @@
         callMarks: prompts.callStatus,
         providers,
         thoughtLine: thoughtLineEnabled(ws.config),
+        seamless: seamless.on,
         hasKey: (mid) => linksFor(mid).length > 0, // phase 4: items holding a branch link get a key
         now: Date.now(),
       },

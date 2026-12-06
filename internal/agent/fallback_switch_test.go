@@ -811,3 +811,42 @@ func TestAccountsFirstStillRunsForModelsWithoutFallback(t *testing.T) {
 		})
 	}
 }
+
+// Seamless switching (owner, 2026-12-06): the desktop hides what a move
+// leaves behind, going by marks the engine saves. A move marks its line and
+// the error on the reply it cut short; a line saying the chat waits stays
+// unmarked, so it is always shown.
+func TestASwitchMarksWhatSeamlessSwitchingHides(t *testing.T) {
+	blocks := []config.FallbackBlock{
+		useBlock(config.TypeClaudeCode, "", "opus"),
+		useBlock(config.TypeClaudeCode, "claude-2", "opus"),
+		{Type: config.FallbackWait, Kind: config.TypeClaudeCode},
+	}
+	usage := map[string]float64{"claude-code/": 100}
+	c, sid := fallbackCoordinator(t, blocks, usage, nil)
+	reply, err := c.messages.Create(t.Context(), sid, message.CreateMessageParams{
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "Half done"},
+			message.Finish{Reason: message.FinishReasonError, Message: "Usage limit", FallbackPending: true},
+		},
+	})
+	require.NoError(t, err)
+
+	require.True(t, c.fallbackOnOut(t.Context(), sid, errOut))
+	usage["claude-code/claude-2"] = 100
+	require.True(t, c.fallbackOnOut(t.Context(), sid, errOut))
+
+	cut, err := c.messages.Get(t.Context(), reply.ID)
+	require.NoError(t, err)
+	require.True(t, cut.FinishPart().Fallback, "the cut-off reply's error is marked")
+	msgs, err := c.messages.List(t.Context(), sid)
+	require.NoError(t, err)
+	var marks []bool
+	for _, m := range msgs {
+		if m.Role == message.System {
+			marks = append(marks, m.Content().Fallback)
+		}
+	}
+	require.Equal(t, []bool{true, false}, marks, "the switch line is marked, the wait line is not")
+}

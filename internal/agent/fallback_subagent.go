@@ -125,7 +125,7 @@ func (h *taskHub) subAgentOn(ctx context.Context, t *Task, b config.FallbackBloc
 		return subAgentNext{}, false
 	}
 	if line != "" {
-		h.c.fallbackNotice(ctx, t.ChildID, line)
+		h.c.fallbackSwitchNotice(ctx, t.ChildID, line, true)
 	}
 	// The worker's chat shows the model it runs on now.
 	if choice, err := json.Marshal(selected); err == nil {

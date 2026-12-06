@@ -114,6 +114,7 @@ type TextContent struct {
 	Text         string `json:"text"`
 	SubmissionID string `json:"submission_id,omitempty"`
 	Hidden       bool   `json:"hidden,omitempty"`
+	Fallback     bool   `json:"fallback,omitempty"`
 }
 
 // String returns the text content as a string.
@@ -187,6 +188,8 @@ type Finish struct {
 	Details               string       `json:"details,omitempty"`
 	EstimatedCodexCredits float64      `json:"estimated_codex_credits,omitempty"`
 	CodexCreditSessionID  string       `json:"codex_credit_session_id,omitempty"`
+	Fallback              bool         `json:"fallback,omitempty"`
+	FallbackPending       bool         `json:"fallback_pending,omitempty"`
 }
 
 func (Finish) isPart() {}

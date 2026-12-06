@@ -93,6 +93,10 @@ type TextContent struct {
 	PendingQuestion bool `json:"pending_question,omitempty"`
 	// Hidden marks generated user continuations that remain in model history.
 	Hidden bool `json:"hidden,omitempty"`
+	// Fallback marks a line the fallback order wrote when it moved the chat
+	// to another model, and the "continue" it sent after; the desktop hides
+	// both when seamless switching is on.
+	Fallback bool `json:"fallback,omitempty"`
 	// Context is text sent to the model ahead of the prompt, such as host
 	// context and user notes. It is stored so the replayed history matches
 	// what the model saw, which signed thinking blocks depend on.
@@ -162,6 +166,15 @@ type Finish struct {
 	Details               string       `json:"details,omitempty"`
 	EstimatedCodexCredits float64      `json:"estimated_codex_credits,omitempty"`
 	CodexCreditSessionID  string       `json:"codex_credit_session_id,omitempty"`
+	// Fallback marks an error the fallback order recovered from by moving
+	// the chat to another model; the desktop hides it when seamless
+	// switching is on.
+	Fallback bool `json:"fallback,omitempty"`
+	// FallbackPending marks a usage-limit or sign-in error on a model the
+	// fallback order steers: it may still move the chat, so seamless
+	// switching holds the banner back for a moment instead of flashing it.
+	// Only such errors are ever marked Fallback.
+	FallbackPending bool `json:"fallback_pending,omitempty"`
 }
 
 func (Finish) isPart() {}
@@ -674,6 +687,18 @@ func (m *Message) AddFinishAt(reason FinishReason, message, details string, at i
 		}
 	}
 	m.Parts = append(m.Parts, Finish{Reason: reason, Time: at, Message: message, Details: details})
+}
+
+// MarkFallbackPending marks the message's error finish as one the fallback
+// order may recover from (Finish.FallbackPending).
+func (m *Message) MarkFallbackPending() {
+	for i, part := range m.Parts {
+		if f, ok := part.(Finish); ok {
+			f.FallbackPending = true
+			m.Parts[i] = f
+			return
+		}
+	}
 }
 
 func (m *Message) AddImageURL(url, detail string) {

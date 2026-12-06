@@ -29,7 +29,6 @@ func TestCrushInfo_MinimalConfig(t *testing.T) {
 	require.NotContains(t, output, "[providers]")
 	require.NotContains(t, output, "[lsp]")
 	require.NotContains(t, output, "[mcp]")
-	require.NotContains(t, output, "[permissions]")
 	require.NotContains(t, output, "[tools]")
 }
 
@@ -294,9 +293,6 @@ func TestCrushInfo_DeterministicOrdering(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: providers,
 		Options:   &config.Options{DisabledTools: []string{"z-tool", "a-tool"}},
-		Permissions: &config.Permissions{
-			AllowedTools: []string{"z-perm", "a-perm"},
-		},
 	})
 
 	// Test MCP ordering via writeMCP directly.
@@ -316,7 +312,6 @@ func TestCrushInfo_DeterministicOrdering(t *testing.T) {
 	require.Less(t, middleIdx, zebraIdx)
 
 	require.Contains(t, output, "disabled = a-tool, z-tool")
-	require.Contains(t, output, "allowed_tools = a-perm, z-perm")
 }
 
 func TestCrushInfo_EmptySectionsOmitted(t *testing.T) {
@@ -329,7 +324,6 @@ func TestCrushInfo_EmptySectionsOmitted(t *testing.T) {
 	})
 
 	output := buildCrushInfo(config.SelectedModel{}, cfg, nil, nil, nil, nil)
-	require.NotContains(t, output, "[permissions]")
 	require.NotContains(t, output, "[tools]")
 	require.NotContains(t, output, "[lsp]")
 	require.NotContains(t, output, "[mcp]")

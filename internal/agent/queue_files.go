@@ -3,7 +3,7 @@ package agent
 import "github.com/charmbracelet/crush/internal/message"
 
 func (c SessionAgentCall) queuedPrompt() message.QueuedPrompt {
-	return message.QueuedPrompt{Prompt: c.Prompt, Attachments: c.Attachments, SubmissionID: c.SubmissionID, QuestionMessageID: c.questionMessageID}
+	return message.QueuedPrompt{Prompt: c.Prompt, Attachments: c.Attachments, SubmissionID: c.SubmissionID, QuestionMessageID: c.questionMessageID, FallbackContinue: c.FallbackContinue}
 }
 
 // pendingSteeredCalls lists what pendingSteered lists, each prompt with the

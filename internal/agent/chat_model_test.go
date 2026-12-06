@@ -132,6 +132,20 @@ func (m *recordingStreamModel) Stream(ctx context.Context, call fantasy.Call) (f
 	return m.finishStreamModel.Stream(ctx, call)
 }
 
+// turnCalls are the recorded requests other than chat titles, which also
+// run on the chat's own model, in the background.
+func (m *recordingStreamModel) turnCalls() []fantasy.Call {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []fantasy.Call
+	for _, call := range m.calls {
+		if !isTitleCall(call) {
+			out = append(out, call)
+		}
+	}
+	return out
+}
+
 // chatModelCoordinator is a coordinator whose one chat runs on its own
 // model, on the provider "mock2" (default reply length 4321), while the
 // workspace's model is "mock" (128). It returns the chat's model, the chat
@@ -163,8 +177,9 @@ func TestTurnSettingsComeFromTheChatsModel(t *testing.T) {
 	c, own, chat, _ := chatModelCoordinator(t)
 	_, err := c.Run(t.Context(), chat, "hello")
 	require.NoError(t, err)
-	require.NotEmpty(t, own.calls, "the chat's own model answered")
-	call := own.calls[0]
+	calls := own.turnCalls()
+	require.NotEmpty(t, calls, "the chat's own model answered")
+	call := calls[0]
 	require.NotNil(t, call.MaxOutputTokens)
 	require.Equal(t, int64(4321), *call.MaxOutputTokens, "the chat's model's reply length")
 	require.NotNil(t, call.Temperature)
@@ -224,5 +239,5 @@ func TestCompactionRunsOnTheChatsModel(t *testing.T) {
 
 	require.NoError(t, agent.Summarize(t.Context(), chat.ID, nil, nil))
 	require.Empty(t, shared.calls, "nothing went to another model")
-	require.Len(t, own.calls, 2, "the turn and the summary both ran on the chat's model")
+	require.Len(t, own.turnCalls(), 2, "the turn and the summary both ran on the chat's model")
 }

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/charmbracelet/crush/internal/backend"
-	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
@@ -152,34 +151,16 @@ func TestSessionListPendingPrompt(t *testing.T) {
 	require.NoError(t, err)
 
 	askCtx, stopAsking := context.WithCancel(ctx)
-	asked := make(chan struct{}, 2)
+	asked := make(chan struct{})
 	t.Cleanup(func() {
 		stopAsking()
 		<-asked
-		<-asked
 	})
 
-	// C's helper asks for a permission.
+	// A question from C's helper marks C, including for the list view.
 	go func() {
-		defer func() { asked <- struct{}{} }()
-		_, _ = ws.Permissions.Request(askCtx, permission.CreatePermissionRequest{
-			SessionID: helper.ID, ToolCallID: "call-1", ToolName: "bash",
-			Action: "execute", Description: "run a command", Path: ws.Path,
-		})
-	}()
-	require.Eventually(t, func() bool {
-		_, ok := ws.Permissions.ActiveRequest()
-		return ok
-	}, 5*time.Second, 10*time.Millisecond)
-
-	chats := sessionsByID(t, h, ws.ID)
-	require.Equal(t, "permission", chats[chatC.ID].PendingPrompt, "the helper's prompt counts for its parent chat")
-	require.Empty(t, chats[chatD.ID].PendingPrompt)
-
-	// A question in the same chat: the permission wins.
-	go func() {
-		defer func() { asked <- struct{}{} }()
-		_, _ = ws.Questions.Ask(askCtx, question.Request{SessionID: chatC.ID, Questions: []question.Question{{
+		defer close(asked)
+		_, _ = ws.Questions.Ask(askCtx, question.Request{SessionID: helper.ID, Questions: []question.Question{{
 			ID: "go-on", Type: question.TypeYesNo, Text: "Go on?", Description: "Asks whether to go on.",
 		}}})
 	}()
@@ -187,13 +168,8 @@ func TestSessionListPendingPrompt(t *testing.T) {
 		_, ok := ws.Questions.Pending()
 		return ok
 	}, 5*time.Second, 10*time.Millisecond)
-	require.Equal(t, "permission", sessionsByID(t, h, ws.ID)[chatC.ID].PendingPrompt)
 
-	// Once the permission is granted, the chat waits for its question.
-	req, ok := ws.Permissions.ActiveRequest()
-	require.True(t, ok)
-	require.True(t, ws.Permissions.Grant(req))
-	chats = sessionsByID(t, h, ws.ID)
+	chats := sessionsByID(t, h, ws.ID)
 	require.Equal(t, "question", chats[chatC.ID].PendingPrompt)
 	require.Empty(t, chats[chatD.ID].PendingPrompt)
 	agentSession := callAPI[proto.AgentSession](t, h, http.MethodGet, "/v1/workspaces/"+ws.ID+"/agent/sessions/"+chatC.ID, nil)

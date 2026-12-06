@@ -112,8 +112,10 @@ func TestAuthStateListsTheCLILogins(t *testing.T) {
 // back to the default (no email here, so its number).
 func TestRenameOwnLogin(t *testing.T) {
 	t.Setenv("HOME", t.TempDir()) // no ~/.claude.json, so no email
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	loginDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", loginDir)
 	t.Setenv("CODEX_HOME", "")
+	require.NoError(t, os.WriteFile(filepath.Join(loginDir, ".credentials.json"), []byte("{}"), 0o600))
 	b, ws, _ := newPublishingWorkspace(t)
 
 	got, err := b.RenameAccount(ws.ID, "claude-code", "  Work  ")

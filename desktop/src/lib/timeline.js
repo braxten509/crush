@@ -36,6 +36,25 @@ const isErrorLike = (m) => reasonOf(m) === "error" || reasonOf(m) === "content_f
 // finish the window added itself (withInterrupt) must clear it too.
 const compacting = (m) => Boolean(m?.is_compacting) && !finished(m);
 
+// seamlessView is the reply as seamless switching shows it: an error the
+// fallback order recovered from by moving the chat (or, with hold, one it
+// may still recover from) reads as an ordinary step, with no banner and no
+// footer. Copies are kept per message so memoized items keep their identity.
+const seamlessCopies = new WeakMap();
+// SEAMLESS_HOLD_MS is how long a fresh usage-limit error at the end of the
+// chat is held back while the fallback order decides, so it does not flash
+// before a switch hides it.
+const SEAMLESS_HOLD_MS = 20_000;
+function seamlessView(m, hold = false) {
+  const f = finishOf(m);
+  if (!f || f.reason !== "error" || !(f.fallback || hold)) return m;
+  const cached = seamlessCopies.get(m);
+  if (cached) return cached;
+  const copy = { ...m, parts: m.parts.map((p) => (p?.type === "finish" ? { ...p, data: { ...p.data, reason: "tool_use" } } : p)) };
+  seamlessCopies.set(m, copy);
+  return copy;
+}
+
 // ShouldRenderAssistantMessage (messages.go:514-521).
 export function rendersAssistant(m) {
   return trimSpace(textOf(m)) !== "" || isErrorLike(m) || reasonOf(m) === "canceled" || (!finished(m) && toolCallsOf(m).length === 0);
@@ -463,6 +482,7 @@ export function buildTimeline(input, state = createTimelineState()) {
     callMarks = {},
     providers = [],
     thoughtLine: thoughtOn = true,
+    seamless = false,
     hasKey = null,
     now = Date.now(),
   } = input;
@@ -479,6 +499,7 @@ export function buildTimeline(input, state = createTimelineState()) {
   // 1. Each message's entries in chat order (ExtractMessageItems; the info
   //    row after an assistant message that shows one, session_load.go:381-389).
   const flat = [];
+  let holdUntil = Infinity;
   const liveShells = shells.filter((s) => s.sessionId === sessionId);
   const usedShells = new Set();
   const shown = new Set();
@@ -490,6 +511,7 @@ export function buildTimeline(input, state = createTimelineState()) {
       lastUserTime = stored.created_at ?? lastUserTime;
       const content = contentOf(stored);
       if (content.hidden) continue; // CHAT-005
+      if (seamless && content.fallback) continue;
       const shellParts = partsOf(stored, "shell_command");
       if (shellParts.length) {
         shellParts.forEach((p, n) => {
@@ -536,9 +558,19 @@ export function buildTimeline(input, state = createTimelineState()) {
       const sub = content.submission_id ?? "";
       flat.push({ t: "user", m: stored, key: (sub && state.pendingKeys.get(sub)) || stored.id, submission: sub });
     } else if (stored.role === "system") {
+      if (seamless && contentOf(stored).fallback) continue;
       flat.push({ t: "notice", m: stored, key: `notice:${stored.id}`, ...systemNotice(trimSpace(textOf(stored))) });
     } else if (stored.role === "assistant") {
-      const m = withInterrupt(stored);
+      let hold = false;
+      if (seamless && id === ids[ids.length - 1]) {
+        const f = finishOf(stored);
+        const until = (f?.time ?? 0) * 1000 + SEAMLESS_HOLD_MS;
+        if (f?.reason === "error" && f.fallback_pending && !f.fallback && now < until) {
+          hold = true;
+          holdUntil = Math.min(holdUntil, until);
+        }
+      }
+      const m = withInterrupt(seamless ? seamlessView(stored, hold) : stored);
       const hidden = isHiddenInterruptedStep(stored, state.shown.has(stored.id));
       if (rendersAssistant(m) && !hidden) {
         flat.push({ t: "step", m, key: stored.id });
@@ -596,9 +628,15 @@ export function buildTimeline(input, state = createTimelineState()) {
   // While the agent works, a prompt with nothing after it yet gets the
   // waiting status (chat.go:400-428).
   const lastFlat = flat[flat.length - 1];
-  if (busy && lastFlat && userLike(lastFlat)) {
+  // Seamless switching hides the "continue" a switch sends; while the next
+  // model starts, it still anchors the waiting status.
+  const lastStored = ids.length ? get(ids[ids.length - 1]) : null;
+  const hiddenContinue = seamless && lastStored?.role === "user" && contentOf(lastStored).fallback;
+  if (busy && lastFlat && userLike(lastFlat) && !hiddenContinue) {
     const forKey = lastFlat.t === "pending" ? lastFlat.p.submissionId : lastFlat.submission || lastFlat.m.id;
     list.push({ t: "waiting", key: `status:waiting:${forKey}` });
+  } else if (busy && hiddenContinue) {
+    list.push({ t: "waiting", key: `status:waiting:${lastStored.id}` });
   }
 
   // 3. One live status, at the end (markLiveStatus, chat_anim.go:15-44).
@@ -614,7 +652,7 @@ export function buildTimeline(input, state = createTimelineState()) {
   const seen = new Set();
   const items = [];
   let status = "";
-  let refreshAt = Infinity;
+  let refreshAt = holdUntil;
   // One letter per key (owner, 2026-10-19): A for the agent's turns and
   // tools, U for the user's own message.
   const letterFor = (kind, mid) => {

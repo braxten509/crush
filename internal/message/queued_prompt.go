@@ -5,5 +5,8 @@ type QueuedPrompt struct {
 	Prompt            string
 	SubmissionID      string
 	QuestionMessageID string `json:"-"`
-	Attachments       []Attachment
+	// FallbackContinue is the fallback order's "continue" after a model
+	// switch (TextContent.Fallback).
+	FallbackContinue bool `json:"-"`
+	Attachments      []Attachment
 }

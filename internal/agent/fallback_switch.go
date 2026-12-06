@@ -435,7 +435,7 @@ func (c *coordinator) nonInteractiveFallback(ctx context.Context, sessionID stri
 			slog.Warn("Could not switch after AGY requested sign-in", "error", err)
 			return false
 		}
-		c.fallbackNotice(ctx, sessionID, line)
+		c.fallbackSwitchNotice(ctx, sessionID, line, true)
 		return true
 	}
 	if !isUsageLimit(err) {
@@ -470,7 +470,7 @@ func (c *coordinator) nonInteractiveFallback(ctx context.Context, sessionID stri
 			if capacity {
 				line = fmt.Sprintf("Switched to %s · %s: %s is at capacity.", accounts.Label(cfg, to.Kind, to.ID), c.modelName(b.Provider, b.Model), c.modelName(cur.Provider, cur.Model))
 			}
-			c.fallbackNotice(ctx, sessionID, line)
+			c.fallbackSwitchNotice(ctx, sessionID, line, true)
 			return true
 		case fallback.Refill:
 			if act.Account.Kind != config.TypeCodexCLI {
@@ -495,7 +495,7 @@ func (c *coordinator) nonInteractiveFallback(ctx context.Context, sessionID stri
 				}
 				line = fmt.Sprintf("Used a free refill on %s and switched to it.", accounts.Label(cfg, act.Account.Kind, act.Account.ID))
 			}
-			c.fallbackNotice(ctx, sessionID, line)
+			c.fallbackSwitchNotice(ctx, sessionID, line, true)
 			return true
 		case fallback.Wait:
 			b := route.Blocks[act.Block]
@@ -627,7 +627,7 @@ func (c *coordinator) fallbackOnOutModel(ctx context.Context, sessionID string, 
 			slog.Warn("Could not switch after AGY requested sign-in", "error", err)
 			return false
 		}
-		c.fallbackNotice(ctx, sessionID, line)
+		c.fallbackSwitchNotice(ctx, sessionID, line, true)
 		c.continueChat(sessionID, c.fallback.clock())
 		return true
 	}
@@ -705,7 +705,7 @@ func (c *coordinator) applyFallbackWithChecks(ctx context.Context, sessionID str
 			if act.Return != nil {
 				line += fmt.Sprintf(" Back to %s once it refills at %s.", accounts.Label(cfg, from.Kind, from.ID), act.Return.At.Local().Format("3:04 PM"))
 			}
-			c.fallbackNotice(ctx, sessionID, line)
+			c.fallbackSwitchNotice(ctx, sessionID, line, resume)
 			if resume {
 				c.continueChat(sessionID, now)
 			}
@@ -750,7 +750,7 @@ func (c *coordinator) applyFallbackWithChecks(ctx context.Context, sessionID str
 				}
 				line = fmt.Sprintf("Used a free refill on %s and switched to it.", accounts.Label(cfg, act.Account.Kind, act.Account.ID))
 			}
-			c.fallbackNotice(ctx, sessionID, line)
+			c.fallbackSwitchNotice(ctx, sessionID, line, resume)
 			if resume {
 				c.continueChat(sessionID, now)
 			}
@@ -805,6 +805,47 @@ func (c *coordinator) fallbackNotice(ctx context.Context, sessionID, text string
 	})
 }
 
+// fallbackSwitchNotice adds a line saying the chat moved to another model,
+// marked so the desktop's seamless switching can hide it. cutOff also marks
+// the error on the reply the move cut short.
+func (c *coordinator) fallbackSwitchNotice(ctx context.Context, sessionID, text string, cutOff bool) {
+	if c.messages == nil {
+		return
+	}
+	if cutOff {
+		c.markCutOffReply(ctx, sessionID)
+	}
+	_, _ = c.messages.Create(context.WithoutCancel(ctx), sessionID, message.CreateMessageParams{
+		Role:  message.System,
+		Parts: []message.ContentPart{message.TextContent{Text: text, Fallback: true}},
+	})
+}
+
+// markCutOffReply marks the chat's newest reply, when it ended in an error
+// the fallback order can recover from (FallbackPending), as recovered by a
+// model switch. Other errors are never hidden.
+func (c *coordinator) markCutOffReply(ctx context.Context, sessionID string) {
+	ctx = context.WithoutCancel(ctx)
+	last, err := c.messages.GetLastAssistantMessage(ctx, sessionID)
+	if err != nil {
+		return
+	}
+	_ = c.messages.Flush(ctx, last.ID)
+	if last, err = c.messages.Get(ctx, last.ID); err != nil {
+		return
+	}
+	for i, part := range last.Parts {
+		if f, ok := part.(message.Finish); ok && f.Reason == message.FinishReasonError && f.FallbackPending && !f.Fallback {
+			f.Fallback = true
+			last.Parts[i] = f
+			if err := c.messages.Update(ctx, last); err != nil {
+				slog.Warn("Could not mark a reply cut short by a model switch", "error", err)
+			}
+			return
+		}
+	}
+}
+
 // waitForRoom sends the chat to block b once its account has room, asking
 // the order again first when it still has none.
 func (c *coordinator) waitForRoom(ctx context.Context, sessionID string, order fallbackRoute, b config.FallbackBlock) {
@@ -816,10 +857,12 @@ func (c *coordinator) waitForRoom(ctx context.Context, sessionID string, order f
 
 // continueChat sends the chat "continue" once its cut-short turn is over.
 func (c *coordinator) continueChat(sessionID string, now time.Time) {
-	c.planWait(savedWait{SessionID: sessionID, At: now, Kind: waitKindContinue}, func() { c.sendContinue(sessionID) })
+	c.planWait(savedWait{SessionID: sessionID, At: now, Kind: waitKindContinue}, func() { c.sendContinue(sessionID, true) })
 }
 
-func (c *coordinator) sendContinue(sessionID string) {
+// sendContinue sends the chat "continue"; afterSwitch marks it as the
+// fallback order's continue after a model switch.
+func (c *coordinator) sendContinue(sessionID string, afterSwitch bool) {
 	c.fallback.mu.Lock()
 	send := c.fallback.send
 	c.fallback.mu.Unlock()
@@ -830,7 +873,11 @@ func (c *coordinator) sendContinue(sessionID string) {
 	if c.tasks != nil && c.tasks.isClosing() {
 		return
 	}
-	if _, err := c.Run(context.Background(), sessionID, limitRetryPrompt); err != nil && !errors.Is(err, context.Canceled) {
+	ctx := context.Background()
+	if afterSwitch {
+		ctx = message.WithFallbackContinue(ctx)
+	}
+	if _, err := c.Run(ctx, sessionID, limitRetryPrompt); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Warn("Continuing a chat after a fallback move failed", "session_id", sessionID, "error", err)
 	}
 }

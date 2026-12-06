@@ -130,7 +130,14 @@ func (a *sessionAgent) streamTitle(ctx context.Context, sessionID, userPrompt st
 		model func() (Model, error)
 	}
 	attempts := []modelAttempt{
-		{"chat's own", func() (Model, error) { return a.ChatModel(ctx, sessionID) }},
+		{"chat's own", func() (Model, error) {
+			// Without a per-chat model builder (unit tests with fixed
+			// models) the fixed helper names the chat, as said above.
+			if a.chatModels.build == nil {
+				return Model{}, errChatHasNoModel
+			}
+			return a.ChatModel(ctx, sessionID)
+		}},
 		{"helper", func() (Model, error) { return a.helperModel.Get(), nil }},
 	}
 

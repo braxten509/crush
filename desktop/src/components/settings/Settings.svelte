@@ -41,6 +41,7 @@
   } from "../../lib/settings/store.svelte.js";
   import { chooseAppearance, chosenTheme, theme } from "../../lib/themes/current.svelte.js";
   import { notify, panelSetting } from "../../lib/stores/ui.svelte.js";
+  import { seamless, setSeamless } from "../../lib/stores/seamless.svelte.js";
   import { accountMeters, setAccountMeters, setProviderTotals, setTotalsHideTopLimits } from "../../lib/stores/accountmeters.svelte.js";
   import CompactionModel from "./CompactionModel.svelte";
   import FallbackOrder from "./FallbackOrder.svelte";
@@ -334,6 +335,13 @@
     <ProviderAccounts />
   {/if}
   {#if section === "fallback"}
+    <div class="row">
+      <div class="label-col">
+        <span class="name">Seamless model switching</span>
+        <span class="sub">Hide switch lines, errors and the automatic "continue" when a chat moves to another model</span>
+      </div>
+      <button type="button" class="switch" role="switch" aria-checked={seamless.on} aria-label="Seamless model switching" onclick={() => setSeamless(!seamless.on)}></button>
+    </div>
     <FallbackOrder />
   {/if}
   {#if section === "phone"}

@@ -14,14 +14,59 @@ export const fallback = $state({
   loaded: false,
   accounts: [], // proto.AccountInfo[]: each tool's own login (id "") first
   order: { on: false, blocks: [], lists: [] }, // lists: each picked model's own blocks
+  stopRules: {}, // key ("kind" or "kind/id") → { five_hour?, weekly?, monthly?, mode? }
   error: "",
 });
+
+export function stopRuleKey(kind, id = "") {
+  return id ? `${kind}/${id}` : String(kind ?? "");
+}
+
+export function normalizeStopRule(rule) {
+  if (!rule || typeof rule !== "object") return null;
+  const clean = {};
+  for (const field of ["five_hour", "weekly", "monthly"]) {
+    const val = Number(rule[field]);
+    if (Number.isFinite(val) && val > 0) clean[field] = Math.min(100, Math.round(val));
+  }
+  if (Object.keys(clean).length === 0) return null;
+  clean.mode = rule.mode === "all" ? "all" : "any";
+  return clean;
+}
+
+export function accountStopRule(kind, id = "") {
+  const key = stopRuleKey(kind, id);
+  return normalizeStopRule(fallback.stopRules?.[key]);
+}
+
+export function formatStopRule(rule) {
+  const clean = normalizeStopRule(rule);
+  if (!clean) return "";
+  const parts = [];
+  if (clean.five_hour) parts.push(`${clean.five_hour}% 5h`);
+  if (clean.weekly) parts.push(`${clean.weekly}% Wk`);
+  if (clean.monthly) parts.push(`${clean.monthly}% Mo`);
+  const sep = clean.mode === "all" && parts.length > 1 ? " & " : " · ";
+  return `Stop ≤ ${parts.join(sep)}`;
+}
 
 function take(settings) {
   if (!settings || typeof settings !== "object") return;
   const accounts = Array.isArray(settings.accounts) ? settings.accounts : [];
   const refresh = kindsToRefresh(fallback.accounts, accounts);
   fallback.accounts = accounts;
+  const stopRules = {};
+  if (settings.stop_rules && typeof settings.stop_rules === "object") {
+    for (const [key, rule] of Object.entries(settings.stop_rules)) {
+      const clean = normalizeStopRule(rule);
+      if (clean) stopRules[key] = clean;
+    }
+  }
+  for (const a of accounts) {
+    const clean = normalizeStopRule(a.stop_rule);
+    if (clean) stopRules[stopRuleKey(a.kind, a.id)] = clean;
+  }
+  fallback.stopRules = stopRules;
   const order = settings.order ?? {};
   fallback.order = {
     on: Boolean(order.on),
@@ -166,6 +211,30 @@ export function saveAccountOrder(kind, ids) {
     } catch (error) {
       pending -= 1;
       notify("error", `Couldn't save the account order: ${errorText(error)}`);
+      if (ticket === saves) await loadFallback();
+    }
+  });
+  return saving;
+}
+
+export function saveAccountStopRule(kind, id, rule) {
+  const key = stopRuleKey(kind, id);
+  const clean = normalizeStopRule(rule);
+  const next = { ...fallback.stopRules };
+  if (clean) next[key] = clean;
+  else delete next[key];
+  fallback.stopRules = next;
+  fallback.accounts = fallback.accounts.map((a) => (a.kind === kind && (a.id ?? "") === (id ?? "") ? { ...a, stop_rule: clean ?? undefined } : a));
+  const ticket = ++saves;
+  pending += 1;
+  saving = saving.then(async () => {
+    try {
+      if (Object.keys(next).length === 0) await api.removeConfig(SCOPE.global, "options.account_stop_rules");
+      else await api.setConfig(SCOPE.global, "options.account_stop_rules", next);
+      pending -= 1;
+    } catch (error) {
+      pending -= 1;
+      notify("error", `Couldn't save the stop rule: ${errorText(error)}`);
       if (ticket === saves) await loadFallback();
     }
   });

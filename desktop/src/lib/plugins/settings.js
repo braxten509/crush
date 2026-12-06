@@ -3,6 +3,7 @@
 // `subagent_instructions` and `notifications`; the actions `sidebar.toggle`,
 // `composer.focusOnly`, `thoughtline.toggle` and `cpus.toggle` (the
 // palette's entries and the Settings switches).
+import AccountStopRule from "../../components/settings/AccountStopRule.svelte";
 import AutoBackground from "../../components/settings/AutoBackground.svelte";
 import AutoCompact from "../../components/settings/AutoCompact.svelte";
 import MemoryLimit from "../../components/settings/MemoryLimit.svelte";
@@ -17,6 +18,7 @@ import { toggleAgentCpus, toggleComposerFocusOnly, toggleSidebar, toggleThoughtL
 // Settings is a page in the middle column (owner, 2026-10-19), not a sheet.
 setSettingsPage(Settings);
 registerDialog("settings", Settings, { open: (props) => openSettings(props?.section ?? null) });
+registerDialog("account_stop_rule", AccountStopRule);
 registerDialog("autocompact", AutoCompact);
 registerDialog("auto_background", AutoBackground);
 registerDialog("memory_limit", MemoryLimit);

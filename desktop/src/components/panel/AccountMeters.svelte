@@ -14,7 +14,7 @@
   import { AGY } from "../../lib/fallback/blocks.js";
   import { fallback } from "../../lib/fallback/store.svelte.js";
   import { modelData } from "../../lib/models/store.svelte.js";
-  import { SPANS, accountGroups, accountMeters, providerTotals, setInUse, visibleSpanIndices } from "../../lib/stores/accountmeters.svelte.js";
+  import { SPANS, accountGroups, accountMeters, providerTotals, setAccountsCollapsed, setInUse, visibleSpanIndices } from "../../lib/stores/accountmeters.svelte.js";
   import { limits } from "../../lib/stores/limits.svelte.js";
   import { ws } from "../../lib/stores/workspace.svelte.js";
   import { agentNow } from "./panel.svelte.js";
@@ -30,6 +30,7 @@
           accounts: fallback.accounts,
           byKind: limits.byKind,
           fallbackOrder: fallback.order,
+          stopRules: fallback.stopRules,
           providers: ws.providers,
           cliSignedIn: cliState.loaded ? cliState.providers : null,
         })
@@ -64,26 +65,40 @@
   </span>
 {/snippet}
 
+{#snippet totalBar(at, part)}
+  <div class="total-meter" data-span={SPANS[at]}>
+    <div class="total-meter-top">
+      <span class="total-span">{SPANS[at]}</span>
+      {#if part}
+        <span class="total-pct {part.level}">{part.left}%</span>
+      {:else}
+        <span class="total-pct none">–</span>
+      {/if}
+    </div>
+    <span class="bar">{#if part}<span class="fill {part.level}" style:width="{part.left}%"></span>{/if}</span>
+  </div>
+{/snippet}
+
 {#if totals.length > 0}
   <section class="panel-section totals-box" data-section="provider-totals" data-spans={spanIds.length} aria-label="Totals" style:--spans={spanIds.length}>
-    <h2 class="head">
-      <span class="label col">Totals</span>
-      {#each spanIds as at (at)}<span class="col" data-span={SPANS[at]}>{SPANS[at]}</span>{/each}
-    </h2>
+    <h2 class="totals-head"><span class="label col">Totals</span></h2>
     {#each totals as total (total.kind)}
-      <div class="total-group" data-provider-total={total.kind}>
-        <div class="row" class:idle={total.state === "idle"}>
-          <span class="name"><span class="text">{total.name}</span></span>
-          {#if NOTE[total.state]}
-            <span class="wide">{NOTE[total.state]}</span>
-          {:else}
-            {#each spanIds as at (at)}{@render amount(total.parts[at])}{/each}
-          {/if}
+      <div class="total-group" class:idle={total.state === "idle"} data-provider-total={total.kind}>
+        <div class="total-top">
+          <span class="total-name">{total.name}</span>
+          {#if NOTE[total.state]}<span class="total-note">{NOTE[total.state]}</span>{/if}
         </div>
+        {#if !NOTE[total.state]}
+          <div class="total-bars">
+            {#each spanIds as at (at)}{@render totalBar(at, total.parts[at])}{/each}
+          </div>
+        {/if}
         {#each total.families as family (family.name)}
-          <div class="row family" class:idle={total.state === "idle"} data-total-family={family.name}>
-            <span class="name"><span class="text">{family.name}</span></span>
-            {#each spanIds as at (at)}{@render amount(family.parts[at])}{/each}
+          <div class="total-family" data-total-family={family.name}>
+            <div class="total-subname">{family.name}</div>
+            <div class="total-bars">
+              {#each spanIds as at (at)}{@render totalBar(at, family.parts[at])}{/each}
+            </div>
           </div>
         {/each}
       </div>
@@ -92,34 +107,46 @@
 {/if}
 
 {#if groups.length > 0}
-  <section class="panel-section accounts" data-section="accounts" data-spans={spanIds.length} aria-label="Accounts" style:--spans={spanIds.length}>
+  <section class="panel-section accounts" class:collapsed={accountMeters.collapsed} data-section="accounts" data-spans={spanIds.length} aria-label="Accounts" style:--spans={spanIds.length}>
     <h2 class="head">
-      <span class="label" class:col={totals.length > 0}>{totals.length > 0 ? "Accounts" : ""}</span>
-      {#each spanIds as at (at)}<span class="col" data-span={SPANS[at]}>{SPANS[at]}</span>{/each}
+      <button
+        type="button"
+        class="label col accounts-toggle"
+        aria-expanded={!accountMeters.collapsed}
+        onclick={() => setAccountsCollapsed(!accountMeters.collapsed)}
+      >
+        <span class="chev" aria-hidden="true">{accountMeters.collapsed ? "▸" : "▾"}</span>
+        <span>Accounts</span>
+      </button>
+      {#if !accountMeters.collapsed}
+        {#each spanIds as at (at)}<span class="col" data-span={SPANS[at]}>{SPANS[at]}</span>{/each}
+      {/if}
     </h2>
-    {#each groups as group (group.kind)}
-      <div class="group" data-kind={group.kind}>
-        {#each group.rows as row (row.id)}
-          {@const identity = row.email || (group.kind === AGY ? row.accountName : "")}
-          <div class="row" class:idle={row.state === "idle"} data-account={row.id} title={[identity, row.state === "idle" ? "last numbers; this login is idle until it runs again" : ""].filter(Boolean).join(": ") || null}>
-            <span class="name">
-              <span class="text">{row.name}</span>{#if row.inUse}<span class="dot" aria-label="in use"></span>{/if}{#if row.state === "idle"}<span class="note">idle</span>{/if}
-            </span>
-            {#if NOTE[row.state]}
-              <span class="wide">{NOTE[row.state]}</span>
-            {:else}
-              {#each spanIds as at (at)}{@render amount(row.parts[at])}{/each}
-            {/if}
-          </div>
-          {#each row.families as family (family.name)}
-            <div class="row family" class:idle={row.state === "idle"} data-family={family.name}>
-              <span class="name"><span class="text">{family.name}</span></span>
-              {#each spanIds as at (at)}{@render amount(family.parts[at])}{/each}
+    {#if !accountMeters.collapsed}
+      {#each groups as group (group.kind)}
+        <div class="group" data-kind={group.kind}>
+          {#each group.rows as row (row.id)}
+            {@const identity = row.email || (group.kind === AGY ? row.accountName : "")}
+            <div class="row" class:idle={row.state === "idle"} data-account={row.id} title={[identity, row.state === "idle" ? "last numbers; this login is idle until it runs again" : ""].filter(Boolean).join(": ") || null}>
+              <span class="name">
+                <span class="text">{row.name}</span>{#if row.inUse}<span class="dot" aria-label="in use"></span>{/if}{#if row.state === "idle"}<span class="note">idle</span>{/if}
+              </span>
+              {#if NOTE[row.state]}
+                <span class="wide">{NOTE[row.state]}</span>
+              {:else}
+                {#each spanIds as at (at)}{@render amount(row.parts[at])}{/each}
+              {/if}
             </div>
+            {#each row.families as family (family.name)}
+              <div class="row family" class:idle={row.state === "idle"} data-family={family.name}>
+                <span class="name"><span class="text">{family.name}</span></span>
+                {#each spanIds as at (at)}{@render amount(family.parts[at])}{/each}
+              </div>
+            {/each}
           {/each}
-        {/each}
-      </div>
-    {/each}
+        </div>
+      {/each}
+    {/if}
   </section>
 {/if}
 
@@ -128,31 +155,100 @@
     margin-bottom: calc(22 * var(--px));
     padding-inline-end: calc(6 * var(--px) + 1px);
   }
-  /* Share the divider's edges even when the scroll body has a scrollbar.
-     Compensate for that width inside the frame to align the usage columns. */
+  /* Share the divider's outer edges, with its own neat stacked-bar layout
+     inside (owner, 2026-12-05, pick B). */
   .totals-box {
     box-sizing: border-box;
     inline-size: calc(100cqw - var(--usage-edge-offset));
     margin-inline-start: var(--usage-edge-offset);
-    padding-block: calc(10 * var(--px)) calc(11 * var(--px));
-    padding-inline-start: calc(-1px - var(--usage-edge-offset));
-    padding-inline-end: calc(6 * var(--px) + 100cqw - 100%);
+    padding: calc(12 * var(--px)) calc(14 * var(--px));
     background: var(--band);
     border: 1px solid var(--rule-faint);
   }
+  .totals-head {
+    margin: 0 0 calc(8 * var(--px));
+  }
   .total-group {
-    padding: calc(4 * var(--px)) 0;
+    padding: calc(9 * var(--px)) 0;
     border-top: 1px solid var(--rule-faint);
   }
   .total-group:first-of-type {
     border-top: 0;
-    padding-top: calc(2 * var(--px));
+    padding-top: 0;
   }
   .total-group:last-of-type {
     padding-bottom: 0;
   }
+  .total-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: calc(8 * var(--px));
+    margin-bottom: calc(6 * var(--px));
+  }
+  .total-name {
+    font: var(--t-small);
+    color: var(--ink);
+  }
+  .total-note {
+    font: var(--t-small);
+    color: var(--slate);
+  }
+  .total-bars {
+    display: grid;
+    grid-template-columns: repeat(var(--spans), minmax(0, 1fr));
+    column-gap: calc(14 * var(--px));
+  }
+  .total-meter {
+    display: flex;
+    flex-direction: column;
+    gap: calc(4 * var(--px));
+    min-width: 0;
+  }
+  .total-meter-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: calc(6 * var(--px));
+    font-variant-numeric: tabular-nums;
+  }
+  .total-span {
+    font: var(--t-small);
+    color: var(--slate);
+  }
+  .total-pct {
+    font: var(--t-small);
+    color: var(--ink);
+  }
+  .total-pct.low {
+    color: var(--amber-ink);
+  }
+  .total-pct.out {
+    color: var(--error-ink);
+  }
+  .total-pct.none {
+    color: var(--slate);
+  }
+  .total-family {
+    margin-top: calc(8 * var(--px));
+    padding-left: calc(10 * var(--px));
+  }
+  .total-subname {
+    margin-bottom: calc(4 * var(--px));
+    font: var(--t-small);
+    color: var(--slate);
+  }
   .totals-box .bar {
+    flex: none;
+    width: 100%;
+    height: calc(6 * var(--px));
     background: var(--paper);
+  }
+  .total-group.idle .total-pct {
+    color: var(--slate);
+  }
+  .total-group.idle .fill {
+    background: var(--rule-control);
   }
   .panel-section {
     --col-w: calc(78 * var(--px));
@@ -178,6 +274,29 @@
   }
   .col {
     color: var(--slate);
+  }
+  .accounts-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(5 * var(--px));
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    text-align: left;
+  }
+  .accounts-toggle:hover {
+    color: var(--ink);
+  }
+  .accounts-toggle:focus-visible {
+    outline: 1px solid var(--vermilion);
+    outline-offset: calc(2 * var(--px));
+  }
+  .chev {
+    display: inline-block;
+    width: calc(10 * var(--px));
+    font-size: calc(11 * var(--px));
+    line-height: 1;
   }
   /* A row lights up under the pointer, so its numbers are easy to match
      to its name (owner, 2026-10-25). */

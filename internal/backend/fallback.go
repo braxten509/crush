@@ -45,7 +45,26 @@ func (b *Backend) FallbackSettings(workspaceID string) (proto.FallbackSettings, 
 func fallbackSettings(cfg *config.Config) proto.FallbackSettings {
 	out := proto.FallbackSettings{Accounts: []proto.AccountInfo{}}
 	for _, a := range accounts.Every(cfg) {
-		out.Accounts = append(out.Accounts, proto.AccountInfo{ID: a.ID, Kind: string(a.Kind), Name: a.Name, Label: a.Label, SignedIn: accounts.SignedIn(a.Kind, a.ID), Email: accounts.LoginEmail(a.Kind, a.ID)})
+		info := proto.AccountInfo{
+			ID:       a.ID,
+			Kind:     string(a.Kind),
+			Name:     a.Name,
+			Label:    a.Label,
+			SignedIn: accounts.SignedIn(a.Kind, a.ID),
+			Email:    accounts.LoginEmail(a.Kind, a.ID),
+		}
+		if rule, ok := cfg.AccountStopRule(a.Kind, a.ID); ok {
+			info.StopRule = &rule
+		}
+		out.Accounts = append(out.Accounts, info)
+	}
+	if cfg.Options != nil && len(cfg.Options.AccountStopRules) > 0 {
+		out.StopRules = make(map[string]config.AccountStopRule, len(cfg.Options.AccountStopRules))
+		for k, rule := range cfg.Options.AccountStopRules {
+			if rule.Active() {
+				out.StopRules[k] = rule
+			}
+		}
 	}
 	if cfg.Options != nil && cfg.Options.Fallback != nil {
 		out.Order = *cfg.Options.Fallback
@@ -338,6 +357,14 @@ func (b *Backend) RemoveAccount(workspaceID, id string) (proto.FallbackSettings,
 		return proto.FallbackSettings{}, err
 	}
 	fields := map[string]any{"options.accounts": slices.Delete(slices.Clone(cfg.Options.Accounts), i, i+1)}
+	if len(cfg.Options.AccountStopRules) > 0 {
+		key := config.AccountStopRuleKey(a.Kind, id)
+		if _, exists := cfg.Options.AccountStopRules[key]; exists {
+			rules := maps.Clone(cfg.Options.AccountStopRules)
+			delete(rules, key)
+			fields["options.account_stop_rules"] = rules
+		}
+	}
 	if cfg.Options.Fallback != nil {
 		order := *cfg.Options.Fallback
 		onAccount := func(blk config.FallbackBlock) bool {

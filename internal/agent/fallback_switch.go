@@ -189,6 +189,18 @@ func (c *coordinator) fallbackReadings(now time.Time, skip map[fallback.Account]
 				r.OpenAt = l.ResetsAt
 			}
 		}
+		if cfg := c.cfg.Config(); cfg != nil {
+			if rule, ok := cfg.AccountStopRule(a.Kind, a.ID); ok {
+				if blocked, _, openAt := evaluateAccountStopRule(rule, limits, now); blocked {
+					r.Known, r.Used = true, 100
+					if openAt.IsZero() {
+						unknownReset = true
+					} else if openAt.After(r.OpenAt) {
+						r.OpenAt = openAt
+					}
+				}
+			}
+		}
 		for k, o := range out {
 			// A model's own mark counts for that model only.
 			if k.acct != a || (k.model != "" && (model == "" || !cliagent.SameLimitModel(a.Kind, a.ID, k.model, model))) {
@@ -277,6 +289,9 @@ func isCapacityError(err error) bool {
 func isUsageLimit(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
+	}
+	if errors.Is(err, ErrAccountBlocked) {
+		return true
 	}
 	if isCapacityError(err) {
 		return true

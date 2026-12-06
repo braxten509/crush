@@ -17,12 +17,13 @@
 import { cliState, loadCLIState } from "../accounts/state.svelte.js";
 import { api } from "../engine/api.js";
 import { AGY, CLAUDE, CODEX } from "../fallback/blocks.js";
-import { fallback, loadFallback } from "../fallback/store.svelte.js";
+import { fallback, loadFallback, normalizeStopRule, stopRuleKey } from "../fallback/store.svelte.js";
 import { meterLevel, nameWords, usageWindows } from "../footer.js";
 import { leftPercent, limits, limitsKey, readTime } from "./limits.svelte.js";
 
 const KEY = "crush-desktop.account-meters";
 const TOTALS_KEY = "crush-desktop.provider-totals";
+const ACCOUNTS_COLLAPSED_KEY = "crush-desktop.account-meters-collapsed";
 
 function readFlag(key) {
   try {
@@ -35,6 +36,7 @@ function readFlag(key) {
 export const accountMeters = $state({
   on: readFlag(KEY),
   totalsOn: readFlag(TOTALS_KEY),
+  collapsed: readFlag(ACCOUNTS_COLLAPSED_KEY),
 });
 
 const metersActive = () => accountMeters.on || accountMeters.totalsOn;
@@ -81,6 +83,15 @@ export function setAccountMeters(on) {
     // Not kept past this run; the switch still works.
   }
   restart();
+}
+
+export function setAccountsCollapsed(collapsed) {
+  accountMeters.collapsed = Boolean(collapsed);
+  try {
+    globalThis.localStorage?.setItem(ACCOUNTS_COLLAPSED_KEY, collapsed ? "on" : "off");
+  } catch {
+    // Not kept past this run; the toggle still works.
+  }
 }
 
 export function setProviderTotals(on) {
@@ -264,6 +275,31 @@ function accountReserve({ fallbackOrder, providers, kind, accountId, windows, su
   return reserves.length > 0 ? Math.min(...reserves) : 0;
 }
 
+const SPAN_RULE_FIELD = {
+  "5h": "five_hour",
+  Weekly: "weekly",
+  Monthly: "monthly",
+};
+
+// Stop-rule hold-back percent for one account's span: under "any" every
+// configured span holds back its own floor; under "all" a span holds back
+// its floor once every other configured span is already at or below its floor.
+function stopRuleReserve({ rule, spanName, partsBySpan }) {
+  const clean = normalizeStopRule(rule);
+  if (!clean) return 0;
+  const field = SPAN_RULE_FIELD[spanName];
+  const floor = field ? Number(clean[field]) || 0 : 0;
+  if (floor <= 0) return 0;
+  if (clean.mode === "all") {
+    for (const [otherSpan, otherField] of Object.entries(SPAN_RULE_FIELD)) {
+      if (otherSpan === spanName || !clean[otherField]) continue;
+      const otherPart = partsBySpan?.[otherSpan];
+      if (!otherPart || otherPart.left > clean[otherField]) return 0;
+    }
+  }
+  return Math.max(0, Math.min(100, floor));
+}
+
 function combineParts(entries) {
   if (entries.length === 0) return null;
   let sumLeft = 0;
@@ -277,9 +313,10 @@ function combineParts(entries) {
 }
 
 // Combined usage remaining per provider (0-100% of usable pool across signed-in
-// accounts), deducting each account's smallest active fallback hold-back from
-// every span and totaling model sub-groups under their provider as well.
-export function providerTotals({ accounts = [], byKind = {}, fallbackOrder = null, providers = null, now = Date.now(), cliSignedIn = null } = {}) {
+// accounts), deducting the larger of each account's active fallback hold-back
+// and its stop-rule floor from each span, and totaling model sub-groups under
+// their provider as well.
+export function providerTotals({ accounts = [], byKind = {}, fallbackOrder = null, stopRules = null, providers = null, now = Date.now(), cliSignedIn = null } = {}) {
   return listedKinds(accounts, byKind, { cliSignedIn }).map((kind) => {
     const known = accounts.filter((a) => a.kind === kind);
     const logins = known.length ? known.filter((a) => a.signed_in) : [{ id: "", kind, name: TOOL_NAMES[kind], signed_in: true }];
@@ -295,9 +332,11 @@ export function providerTotals({ accounts = [], byKind = {}, fallbackOrder = nul
         else hasChecking = true;
         continue;
       }
+      const rule = stopRules?.[stopRuleKey(kind, a.id)] ?? a.stop_rule ?? null;
       readAccounts.push({
         id: a.id,
         idle: Boolean(reading.error),
+        rule,
         split: splitWindows(kind, reading),
       });
     }
@@ -313,10 +352,12 @@ export function providerTotals({ accounts = [], byKind = {}, fallbackOrder = nul
     const ownEntries = SPAN_WINDOWS.map((spanName) => {
       const list = [];
       for (const acct of readAccounts) {
-        const part = partOf(acct.split.own, spanName, now);
+        const partsBySpan = Object.fromEntries(SPAN_WINDOWS.map((s) => [s, partOf(acct.split.own, s, now)]));
+        const part = partsBySpan[spanName];
         if (!part) continue;
-        const reserve = accountReserve({ fallbackOrder, providers, kind, accountId: acct.id, windows: acct.split.own, subFamily: false });
-        list.push({ left: part.left, reserve });
+        const fallbackRes = accountReserve({ fallbackOrder, providers, kind, accountId: acct.id, windows: acct.split.own, subFamily: false });
+        const stopRes = stopRuleReserve({ rule: acct.rule, spanName, partsBySpan });
+        list.push({ left: part.left, reserve: Math.max(fallbackRes, stopRes) });
       }
       return combineParts(list);
     });
@@ -329,7 +370,7 @@ export function providerTotals({ accounts = [], byKind = {}, fallbackOrder = nul
           familyByKey.set(key, { name: fam.name, items: [] });
           familyOrder.push(key);
         }
-        familyByKey.get(key).items.push({ accountId: acct.id, windows: fam.windows });
+        familyByKey.get(key).items.push({ accountId: acct.id, rule: acct.rule, windows: fam.windows });
       }
     }
     const families = familyOrder.map((key) => {
@@ -339,10 +380,12 @@ export function providerTotals({ accounts = [], byKind = {}, fallbackOrder = nul
         parts: SPAN_WINDOWS.map((spanName) => {
           const list = [];
           for (const item of entry.items) {
-            const part = partOf(item.windows, spanName, now);
+            const partsBySpan = Object.fromEntries(SPAN_WINDOWS.map((s) => [s, partOf(item.windows, s, now)]));
+            const part = partsBySpan[spanName];
             if (!part) continue;
-            const reserve = accountReserve({ fallbackOrder, providers, kind, accountId: item.accountId, windows: item.windows, subFamily: true });
-            list.push({ left: part.left, reserve });
+            const fallbackRes = accountReserve({ fallbackOrder, providers, kind, accountId: item.accountId, windows: item.windows, subFamily: true });
+            const stopRes = stopRuleReserve({ rule: item.rule, spanName, partsBySpan });
+            list.push({ left: part.left, reserve: Math.max(fallbackRes, stopRes) });
           }
           return combineParts(list);
         }),

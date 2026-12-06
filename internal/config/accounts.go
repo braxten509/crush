@@ -19,6 +19,61 @@ type Account struct {
 	Name string       `json:"name,omitempty" jsonschema:"description=Shown name; defaults to the tool and the account's number"`
 }
 
+// AccountStopRuleMode decides whether any single matching window or every
+// configured window must be at or below its floor before an account stops.
+type AccountStopRuleMode string
+
+const (
+	// AccountStopAny stops when any configured window is at or below its floor.
+	AccountStopAny AccountStopRuleMode = "any"
+	// AccountStopAll stops only when every configured window is at or below its floor.
+	AccountStopAll AccountStopRuleMode = "all"
+)
+
+// AccountStopRule blocks Crush from running on an account when remaining usage
+// on its configured windows (5h, Weekly, Monthly) is at or below the given
+// percentage (1-100; 0 disables that window).
+type AccountStopRule struct {
+	FiveHour float64             `json:"five_hour,omitempty" jsonschema:"minimum=0,maximum=100"`
+	Weekly   float64             `json:"weekly,omitempty" jsonschema:"minimum=0,maximum=100"`
+	Monthly  float64             `json:"monthly,omitempty" jsonschema:"minimum=0,maximum=100"`
+	Mode     AccountStopRuleMode `json:"mode,omitempty" jsonschema:"enum=,enum=any,enum=all"`
+}
+
+// Active reports whether at least one window floor is configured.
+func (r AccountStopRule) Active() bool {
+	return r.FiveHour > 0 || r.Weekly > 0 || r.Monthly > 0
+}
+
+// NormalizedMode returns AccountStopAll when explicitly set, else AccountStopAny.
+func (r AccountStopRule) NormalizedMode() AccountStopRuleMode {
+	if r.Mode == AccountStopAll {
+		return AccountStopAll
+	}
+	return AccountStopAny
+}
+
+// AccountStopRuleKey is the options.account_stop_rules key for one account:
+// the tool kind alone for its own login, or "kind/id" for an extra account.
+func AccountStopRuleKey(kind catwalk.Type, id string) string {
+	if id == "" {
+		return string(kind)
+	}
+	return string(kind) + "/" + id
+}
+
+// AccountStopRule returns the active stop rule configured for an account.
+func (c *Config) AccountStopRule(kind catwalk.Type, id string) (AccountStopRule, bool) {
+	if c == nil || c.Options == nil || len(c.Options.AccountStopRules) == 0 {
+		return AccountStopRule{}, false
+	}
+	rule, ok := c.Options.AccountStopRules[AccountStopRuleKey(kind, id)]
+	if !ok || !rule.Active() {
+		return AccountStopRule{}, false
+	}
+	return rule, true
+}
+
 // FallbackBlockType is what one block of the fallback order does.
 type FallbackBlockType string
 

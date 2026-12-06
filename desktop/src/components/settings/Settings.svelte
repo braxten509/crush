@@ -157,7 +157,7 @@
   {#key section}
     <div class="page" in:slidePage={{ dir }}>
       <h2 class="title">{settingsSections().find((s) => s.id === section)?.label ?? section}</h2>
-      <div class="rows" data-settings-rows>
+      <div class="rows" class:wide={section === "accounts"} data-settings-rows>
   {#if section === "appearance"}
     <div class="row">
       <span class="name">Theme</span>
@@ -380,6 +380,9 @@
   .rows {
     max-width: calc(840 * var(--px));
     border-top: 1px solid var(--rule-control);
+  }
+  .rows.wide {
+    max-width: none;
   }
   .rows .row {
     min-height: calc(56 * var(--px));

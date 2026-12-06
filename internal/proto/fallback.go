@@ -15,12 +15,15 @@ type AccountInfo struct {
 	// Email is the email it signed in with, "" when none can be read
 	// (accounts.LoginEmail): the panel's hover text.
 	Email string `json:"email,omitempty"`
+	// StopRule is the active per-account usage floor, when configured.
+	StopRule *config.AccountStopRule `json:"stop_rule,omitempty"`
 }
 
 // FallbackSettings is the accounts and the fallback order.
 type FallbackSettings struct {
-	Accounts []AccountInfo        `json:"accounts"`
-	Order    config.FallbackOrder `json:"order"`
+	Accounts  []AccountInfo                     `json:"accounts"`
+	Order     config.FallbackOrder              `json:"order"`
+	StopRules map[string]config.AccountStopRule `json:"stop_rules,omitempty"`
 }
 
 // AccountAddRequest adds an account of a tool ("claude-code", "codex-cli",

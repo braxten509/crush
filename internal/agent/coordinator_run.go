@@ -193,6 +193,33 @@ func (c *coordinator) runTurn(ctx context.Context, accept *AcceptedRun, report *
 	if err != nil {
 		return nil, err
 	}
+	if kind := c.providerKind(model.ModelCfg.Provider); kind != "" {
+		blocked, blockErr, warn := c.checkAccountStopRule(ctx, kind, model.ModelCfg.Account, model.ModelCfg.Model, true)
+		if warn != "" {
+			c.fallbackNotice(ctx, sessionID, warn)
+		}
+		if blocked {
+			// A fresh reading may now let the fallback order move this chat.
+			if !agent.IsSessionBusy(sessionID) && (accept == nil || !accept.followUp) {
+				c.fallbackBeforeTurn(ctx, sessionID)
+				if err := c.updateAgentModels(ctx, agent, agentName); err != nil {
+					return nil, fmt.Errorf("failed to update models: %w", err)
+				}
+				model, err = agent.ChatModel(ctx, sessionID)
+				if err != nil {
+					return nil, err
+				}
+				nextKind := c.providerKind(model.ModelCfg.Provider)
+				blocked, blockErr, warn = c.checkAccountStopRule(ctx, nextKind, model.ModelCfg.Account, model.ModelCfg.Model, false)
+				if warn != "" {
+					c.fallbackNotice(ctx, sessionID, warn)
+				}
+			}
+			if blocked {
+				return nil, blockErr
+			}
+		}
+	}
 	// Built-in API models use Crush's own MCP clients; external agent CLIs
 	// manage their own MCP servers and never call these clients.
 	if _, isCLI := model.Model.(*cliagent.Model); !isCLI && (wasLazy || mcp.NeedsLazyStart()) {

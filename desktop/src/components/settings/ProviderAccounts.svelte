@@ -14,7 +14,7 @@
   import { openDialog } from "../../lib/dialogs.js";
   import { api, SCOPE } from "../../lib/engine/api.js";
   import { sign_in_run } from "../../lib/engine/commands.js";
-  import { fallback, loadFallback } from "../../lib/fallback/store.svelte.js";
+  import { accountStopRule, fallback, formatStopRule, loadFallback } from "../../lib/fallback/store.svelte.js";
   import { modelData, refreshModels } from "../../lib/models/store.svelte.js";
   import { projectDir } from "../../lib/stores/composer.svelte.js";
   import { forgetLimits } from "../../lib/stores/limits.svelte.js";
@@ -178,9 +178,14 @@
               <button type="button" class="act" onclick={() => (removing = "")}>No</button>
             </div>
           {:else}
+            {@const stopSummary = formatStopRule(accountStopRule(current.id, ""))}
             <div class="row" class:saving={saving === current.id || busy === current.id}>
               <span class="name">{cliRowLabel(current, cliSignedIn(current), cliState.emails[current.id])}</span>
               {#if saving === current.id || busy === current.id}<span class="saving-text">Saving…</span>{/if}
+              {#if stopSummary}<span class="stop-tag" data-stop-rule>{stopSummary}</span>{/if}
+              {#if current.id === "opencode-cli" || current.id === "agy-cli"}
+                <button type="button" class="act" disabled={busy === current.id || saving === current.id} onclick={() => openDialog("account_stop_rule", { kind: current.id, id: "", name: current.name }, { grace: true })}>Stop rule…</button>
+              {/if}
               <button type="button" class="act" disabled={busy === current.id || saving === current.id} onclick={() => signInCLI(current)}>{cliSignedIn(current) ? "Sign in again" : "Sign in…"}</button>
               {#if cliSignedIn(current)}<button type="button" class="act" disabled={busy === current.id || saving === current.id} onclick={() => (removing = current.id)}>Remove</button>{/if}
             </div>
@@ -289,6 +294,15 @@
     font: var(--t-small);
     font-style: italic;
     color: var(--slate);
+  }
+  .stop-tag {
+    flex: none;
+    padding: calc(3 * var(--px)) calc(8 * var(--px));
+    border: 1px solid var(--rule-control);
+    background: var(--band);
+    font: var(--t-small);
+    color: var(--ink);
+    white-space: nowrap;
   }
   .name {
     flex: 1;

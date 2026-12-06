@@ -384,7 +384,16 @@ func (h *taskHub) startRun(ctx context.Context, release func(), t *Task, sub Ses
 		if chat != nil {
 			first.SubmissionID, first.RunID = chat.submissionID, chat.runID
 		}
-		result, err := runSubAgentReport(runCtx, sub, first)
+		var result *fantasy.AgentResult
+		var err error
+		if kind := h.c.providerKind(m.ModelCfg.Provider); kind != "" {
+			if blocked, blockErr, _ := h.c.checkAccountStopRule(runCtx, kind, m.ModelCfg.Account, m.ModelCfg.Model, true); blocked {
+				err = blockErr
+			}
+		}
+		if err == nil {
+			result, err = runSubAgentReport(runCtx, sub, first)
+		}
 		// Out of usage: the order of the model it started on moves it,
 		// and it continues there.
 		start, cur := m.ModelCfg, m.ModelCfg
@@ -397,9 +406,13 @@ func (h *taskHub) startRun(ctx context.Context, release func(), t *Task, sub Ses
 			h.mu.Lock()
 			run.sub, run.model, run.provider = next.sub, next.model, next.provider
 			h.mu.Unlock()
+			nextPrompt := limitRetryPrompt
+			if result == nil {
+				nextPrompt = prompt
+			}
 			result, err = runSubAgentReport(runCtx, next.sub, SessionAgentCall{
 				SessionID:       t.ChildID,
-				Prompt:          limitRetryPrompt,
+				Prompt:          nextPrompt,
 				MaxOutputTokens: subAgentMaxTokens(next.model),
 				NonInteractive:  true,
 				ProviderOptions: getProviderOptions(next.model, next.provider),

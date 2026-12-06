@@ -13,8 +13,9 @@
   //   kind, name, ownLogin? (argv), ownSignedIn? (state read by the engine)
   import { onMount, tick } from "svelte";
   import { signOutCLI } from "../../lib/accounts/state.svelte.js";
+  import { openDialog } from "../../lib/dialogs.js";
   import { moveBlock } from "../../lib/fallback/blocks.js";
-  import { addAccount, fallback, loadFallback, removeAccount, renameAccount, saveAccountOrder, signInAccount } from "../../lib/fallback/store.svelte.js";
+  import { accountStopRule, addAccount, fallback, formatStopRule, loadFallback, removeAccount, renameAccount, saveAccountOrder, signInAccount } from "../../lib/fallback/store.svelte.js";
   import { MOTION_MS, reducedMotion } from "../../lib/motion.js";
   import { sign_in_run } from "../../lib/engine/commands.js";
   import { projectDir } from "../../lib/stores/composer.svelte.js";
@@ -232,6 +233,7 @@
   {@const rowKey = a.id || "__own__"}
   {@const isSaving = saving === rowKey}
   {@const isRenaming = renaming === `${a.kind}/${a.id}`}
+  {@const stopSummary = formatStopRule(accountStopRule(a.kind, a.id))}
   <div class="row account" class:held={held?.id === a.id} class:saving={isSaving} data-id={a.id} data-account={`${a.kind}/${a.id}`}>
     {#if movable}
       <button type="button" class="handle" aria-label="Move {a.name}" title="Drag to move (Alt+Up/Down)" onpointerdown={(e) => grab(e, i, a.id)} onkeydown={(e) => handleKey(e, i, a.id)}><span class="grip" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></span></button>
@@ -250,6 +252,8 @@
       <button type="button" class="act" onclick={() => (removing = "")}>No</button>
     {:else}
       {#if isSaving}<span class="saving-text">Saving…</span>{/if}
+      {#if stopSummary}<span class="stop-tag" data-stop-rule>{stopSummary}</span>{/if}
+      <button type="button" class="act" disabled={isSaving} onclick={() => openDialog("account_stop_rule", { kind: a.kind, id: a.id, name: a.name }, { grace: true })}>Stop rule…</button>
       {#if a.id}
         <button type="button" class="act" disabled={isSaving} onclick={() => doSignInAccount(a)}>{a.signed_in ? "Sign in again" : "Sign in"}</button>
         <button type="button" class="act" disabled={isSaving} onclick={() => (removing = a.id)}>Remove</button>
@@ -349,6 +353,15 @@
     font: var(--t-small);
     font-style: italic;
     color: var(--slate);
+  }
+  .stop-tag {
+    flex: none;
+    padding: calc(3 * var(--px)) calc(8 * var(--px));
+    border: 1px solid var(--rule-control);
+    background: var(--band);
+    font: var(--t-small);
+    color: var(--ink);
+    white-space: nowrap;
   }
   .quiet-name {
     color: var(--slate);

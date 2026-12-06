@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/db"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/proto/prototest"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -70,6 +73,60 @@ func TestFolderSwitchKeepsOwnedWork(t *testing.T) {
 			r.model.waitHeld(t, "switch-helper", 0)
 		})
 	}
+}
+
+func TestFolderSwitchDuringFormAnswer(t *testing.T) {
+	r := newLiveRig(t)
+	project := r.project(t)
+	viewer, other := newClientID(t), newClientID(t)
+	ws := r.open(t, project, viewer, other)
+	chat := r.chat(t, ws, "Form answer")
+	r.view(t, ws, viewer, chat)
+	r.send(t, ws, viewer, chat, "", "live:ask:folder")
+	ws.runWG.Wait()
+	form, err := r.b.PendingQuestion(t.Context(), ws.ID, chat)
+	require.NoError(t, err)
+
+	// Hold the chat's database connection so the submitted answer waits
+	// between closing the form and starting the agent's next turn.
+	pool, err := db.Connect(t.Context(), project.dataDir)
+	require.NoError(t, err)
+	defer db.Release(project.dataDir)
+	conn, err := pool.Conn(t.Context())
+	require.NoError(t, err)
+	defer conn.Close()
+	done := watchRunCompletions(t, ws)
+	waits := pool.Stats().WaitCount
+	ok, err := r.b.AnswerQuestion(ws.ID, proto.QuestionAnswer{
+		BatchRequestID: form.ID,
+		Responses:      []proto.QuestionResponse{{QuestionID: form.Questions[0].ID, FillInText: "Orchard"}},
+	})
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Eventually(t, func() bool { return pool.Stats().WaitCount > waits }, 5*time.Second, 10*time.Millisecond,
+		"the answer is waiting to be saved")
+	leaveErr := r.b.RetireClientIfIdle(viewer)
+	require.NoError(t, conn.Close())
+	require.ErrorIs(t, leaveErr, ErrWorkspaceBusy)
+
+	reply := done.wait(t, "")
+	require.Empty(t, reply.Error)
+	require.Equal(t, chat, reply.SessionID)
+	require.Equal(t, 1, r.model.noticeCount(), "the agent receives one follow-up")
+	require.Eventually(t, func() bool { return !workspaceWorking(ws) }, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, r.b.RetireClientIfIdle(viewer))
+	require.NoError(t, r.b.RetireClientIfIdle(other))
+	reopened := r.open(t, project, newClientID(t))
+	msgs, err := r.b.ListSessionMessages(t.Context(), reopened.ID, chat)
+	require.NoError(t, err)
+	var answers int
+	for _, msg := range msgs {
+		if msg.Role == message.User && strings.Contains(msg.Content().Text, "Orchard") {
+			require.False(t, msg.Content().PendingQuestion)
+			answers++
+		}
+	}
+	require.Equal(t, 1, answers, "the reopened chat contains the delivered answer once")
 }
 
 // completions collects a workspace's RunComplete events by submission ID.

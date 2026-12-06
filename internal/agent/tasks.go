@@ -570,17 +570,18 @@ func HasRunningWork(c Coordinator) bool {
 	if c.IsBusy() {
 		return true
 	}
-	if co, ok := c.(*coordinator); ok && co.runningDispatchCount() > 0 {
+	co, ok := c.(*coordinator)
+	if !ok {
+		return false
+	}
+	if co.runningDispatchCount() > 0 || (co.tasks != nil && co.tasks.hasAnyWork()) {
 		return true
 	}
-	hubsMu.Lock()
-	defer hubsMu.Unlock()
-	for _, h := range hubs {
-		if Coordinator(h.c) == c && h.hasAnyWork() {
-			return true
-		}
-	}
-	return false
+	// A form releases its open-question flag after reserving a turn.
+	// Dispatch registers the active turn before releasing that reservation.
+	// Read those stages in order so a handoff cannot pass between checks.
+	a, ok := co.currentAgent().(*sessionAgent)
+	return ok && (a.acceptedRuns.Len() > 0 || a.IsBusy())
 }
 
 func (h *taskHub) hasAnyWork() bool {

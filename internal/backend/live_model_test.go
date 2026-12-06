@@ -37,7 +37,7 @@ import (
 //   - A resumed helper's prompt continues its first one.
 //   - Any other prompt (a helper's result, a job notice) and every call
 //     without tools (a title) get a short answer, so that turn ends.
-var modelMarker = regexp.MustCompile(`live:(hold|spawn|helper|start):([a-z0-9-]+)`)
+var modelMarker = regexp.MustCompile(`live:(hold|spawn|helper|start|ask):([a-z0-9-]+)`)
 
 // modelResumed starts the prompt a resumed helper gets (agent's
 // resumePrompt).
@@ -171,7 +171,7 @@ func (f *fakeModel) serve(w http.ResponseWriter, r *http.Request) {
 		f.calls[name]++
 		f.mu.Unlock()
 		writeModelToolCalls(w, name, verb)
-	case verb == "start":
+	case verb == "start" || verb == "ask":
 		writeModelText(w, "Started.")
 	default:
 		f.hold(w, r, name)
@@ -293,9 +293,12 @@ func writeModelToolCalls(w http.ResponseWriter, name, verb string) {
 		calls = append(calls, toolCall{"call_job_" + name, args})
 	}
 	request := fmt.Sprintf(`{"session":"%%s","cli":"fake","prompt":"live:hold:%s-helper","name":"%s-helper"}`, name, name)
+	if verb == "ask" {
+		request = `{"session":"%s","ask":{"questions":[{"type":"free_text","question":"Which folder?","description":"Choose a folder."}]}}`
+	}
 	command := fmt.Sprintf(`printf '%s' "$CRUSH_SESSION_ID" > "$CRUSH_TASKS_DIR/%s.tmp" && mv "$CRUSH_TASKS_DIR/%s.tmp" "$CRUSH_TASKS_DIR/%s.req"`,
 		request, name, name, name)
-	if verb == "start" {
+	if verb == "start" || verb == "ask" {
 		command += fmt.Sprintf(` && until [ -e "$CRUSH_TASKS_DIR/%s.ack" ]; do sleep 0.1; done`, name)
 	}
 	helper, _ := json.Marshal(map[string]any{

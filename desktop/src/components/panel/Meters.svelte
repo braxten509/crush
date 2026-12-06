@@ -12,7 +12,6 @@
   import { metersPerRow } from "./metergrid.js";
   import { creditsNow, meterNow, meterRoom, refillNow } from "./panel.svelte.js";
   import { useRefill } from "../../lib/fallback/store.svelte.js";
-  import { accountMeters } from "../../lib/stores/accountmeters.svelte.js";
 
   // The reset times count down and a window past its reset is whole again.
   let now = $state(Date.now());
@@ -23,13 +22,9 @@
 
   const model = $derived(meterNow(now));
   const credits = $derived(creditsNow());
-  const hideUsageLimits = $derived(accountMeters.totalsOn && accountMeters.hideTopLimits);
-  const visibleModelMeters = $derived(
-    hideUsageLimits ? model.meters.filter((m) => !String(m.id ?? "").startsWith("limit_")) : model.meters,
-  );
   const meters = $derived(credits
-    ? [...visibleModelMeters, { id: "credits", label: "Credits", text: credits, bar: false }]
-    : visibleModelMeters);
+    ? [...model.meters, { id: "credits", label: "Credits", text: credits, bar: false }]
+    : model.meters);
   const perRow = $derived(metersPerRow(meters.length));
   const rows = $derived(Array.from({ length: Math.ceil(meters.length / perRow) }, (_, i) =>
     meters.slice(i * perRow, (i + 1) * perRow)));
@@ -110,13 +105,13 @@
             <span class="separator" class:second={col === 2} style:grid-column={2 * col} aria-hidden="true"></span>
           {/if}
           <div class="cell" data-meter={meter.id} style:grid-column={2 * col + 1}>
-            <h3 class="label">{meter.label}</h3>
+            <h3 class="label">{meter.label}{#if meter.labelNote}{" "}<span class="label-note">{meter.labelNote}</span>{/if}</h3>
             <p class="value {meter.level}" class:pending={meter.text === "checking…"} class:refill-value={meter.refill}>
               <span>{meter.text}</span>
               {#if meter.refill}<button type="button" class="use-refill" data-refill-use onclick={() => useRefill(refillNow().kind, refillNow().account)}>Use one</button>{/if}
               {#if meter.level}<span class="visually-hidden">{meter.level === "out" ? "almost used up" : "running low"}</span>{/if}
             </p>
-            {#if meter.bar !== false}<div class="meter" role="meter" aria-label="{meter.label} left" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(meter.left)}>
+            {#if meter.bar !== false}<div class="meter" role="meter" aria-label="{meter.label}{meter.labelNote ? ` ${meter.labelNote}` : ''} left" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(meter.left)}>
               <span class="fill {meter.level}" style:width="{meter.left}%"></span>
             </div>{/if}
             {#if meter.resets}<p class="resets"><span class="main">{meter.resets}</span>{#if meter.resetsTail}<span class="tail">{meter.resetsTail}</span>{/if}</p>{/if}
@@ -185,6 +180,10 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .label-note {
+    color: var(--slate);
+    font-weight: 400;
   }
   .separator {
     width: 1px;

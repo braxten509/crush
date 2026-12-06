@@ -186,10 +186,10 @@
     </div>
     <div class="row">
       <div class="label-col">
-        <span class="name">Hide big usage meters when Totals is on</span>
-        <span class="sub">Keeps Context, cost, and Codex refills or credits</span>
+        <span class="name">Show combined totals in the top-right meters</span>
+        <span class="sub">Shows total usage left and soonest refill across accounts</span>
       </div>
-      <button type="button" class="switch" role="switch" aria-checked={accountMeters.hideTopLimits} aria-label="Hide big usage meters when Totals is on" onclick={() => setTotalsHideTopLimits(!accountMeters.hideTopLimits)}></button>
+      <button type="button" class="switch" role="switch" aria-checked={accountMeters.hideTopLimits} aria-label="Show combined totals in the top-right meters" onclick={() => setTotalsHideTopLimits(!accountMeters.hideTopLimits)}></button>
     </div>
   {/if}
   {#if section === "typing"}

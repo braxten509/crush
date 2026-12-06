@@ -73,6 +73,15 @@ describe("listedRows", () => {
     expect([rows[0].title, rows[0].at]).toEqual(["Named", 50]);
   });
 
+  it("replaces a kept other-folder chat's New Session title when state or catalog brings its name", () => {
+    const open = [{ id: "x", dir: "/p/other", title: "New Session" }];
+    const stale = { x: session("x", { title: "New Session" }) };
+    expect(listedRows(open, { byId: stale, here, states: { x: { is_busy: true, title: "Live Title" } } })[0].title).toBe("Live Title");
+    expect(listedRows(open, { byId: stale, here, catalog: { x: { ID: "x", Title: "Saved Title", UpdatedAt: 50 } } })[0].title).toBe("Saved Title");
+    const named = { x: session("x", { title: "Real Title" }) };
+    expect(listedRows(open, { byId: named, here, states: { x: { is_busy: false, title: "New Session" } } })[0].title).toBe("Real Title");
+  });
+
   it("keeps the left folder's open branch expanded during a cross-folder switch", () => {
     const open = [
       { id: "other", dir: "/p/other" },

@@ -44,26 +44,37 @@ type fallbackOut struct {
 	// mark is dropped (owner, 2026-11-17: the sidebar showed the refill
 	// but the chat kept falling back).
 	room float64
+	// windowReset is the earliest future window reset seen when the mark was
+	// recorded; a later reading whose reset moved forward proves the window
+	// rolled over even when the pre-error cached room was stale at 100%.
+	windowReset time.Time
+	// sticky keeps non-quota marks (capacity cooldowns and sign-in errors)
+	// from being cleared early by quota readings.
+	sticky bool
 }
 
-// readingRoom is the percent the usage store shows left on an account for
-// a model (model "" reads the account's shared limits only), and whether
-// it shows any.
-func readingRoom(a fallback.Account, model string) (float64, bool) {
+// readingSnapshot is the lowest percent left and earliest future reset time
+// the usage store shows on an account for a model at now (model "" reads the
+// account's shared limits only), and whether any limits exist.
+func readingSnapshot(a fallback.Account, model string, now time.Time) (room float64, earliestReset time.Time, ok bool) {
 	limits := cliagent.AccountLimits(a.Kind, a.ID, model)
 	if len(limits) == 0 {
-		return 0, false
+		return 0, time.Time{}, false
 	}
-	room := 100.0
+	room = 100.0
 	for _, l := range limits {
-		room = min(room, l.Left())
+		room = min(room, limitLeftAt(l, now))
+		if !l.ResetsAt.IsZero() && l.ResetsAt.After(now) && (earliestReset.IsZero() || l.ResetsAt.Before(earliestReset)) {
+			earliestReset = l.ResetsAt
+		}
 	}
-	return room, true
+	return room, earliestReset, true
 }
 
-// dropRefilled forgets every out mark whose account or model now shows
-// more room than when it ran out.
-func (c *coordinator) dropRefilled() {
+// dropRefilled forgets every quota out mark whose account or model now shows
+// more room (or rolled over to a newer reset window) than when it ran out,
+// and tracks lower room when a lagged reading catches up to 0%.
+func (c *coordinator) dropRefilled(now time.Time) {
 	c.fallback.mu.Lock()
 	marks := make(map[outKey]fallbackOut, len(c.fallback.out))
 	for k, o := range c.fallback.out {
@@ -71,12 +82,36 @@ func (c *coordinator) dropRefilled() {
 	}
 	c.fallback.mu.Unlock()
 	var gone []outKey
+	lowered := map[outKey]fallbackOut{}
 	for k, o := range marks {
-		if room, ok := readingRoom(k.acct, k.model); ok && room > o.room {
+		if o.sticky {
+			continue
+		}
+		if k.acct.Kind == config.TypeAGYCLI && k.model == "" {
 			gone = append(gone, k)
+			continue
+		}
+		room, reset, ok := readingSnapshot(k.acct, k.model, now)
+		if !ok {
+			continue
+		}
+		rolledOver := !o.windowReset.IsZero() && reset.After(o.windowReset) && room > 0
+		if room > o.room || rolledOver {
+			gone = append(gone, k)
+			continue
+		}
+		if room < o.room || (o.windowReset.IsZero() && !reset.IsZero()) {
+			updated := o
+			if room < updated.room {
+				updated.room = room
+			}
+			if updated.windowReset.IsZero() && !reset.IsZero() {
+				updated.windowReset = reset
+			}
+			lowered[k] = updated
 		}
 	}
-	if len(gone) == 0 {
+	if len(gone) == 0 && len(lowered) == 0 {
 		return
 	}
 	c.fallback.mu.Lock()
@@ -85,8 +120,15 @@ func (c *coordinator) dropRefilled() {
 			delete(c.fallback.out, k)
 		}
 	}
+	for k, updated := range lowered {
+		if o, ok := c.fallback.out[k]; ok && o == marks[k] {
+			c.fallback.out[k] = updated
+		}
+	}
 	c.fallback.mu.Unlock()
-	slog.Info("The fallback order counts refilled accounts as usable again", "count", len(gone))
+	if len(gone) > 0 {
+		slog.Info("The fallback order counts refilled accounts as usable again", "count", len(gone))
+	}
 	c.saveFallbackMemory()
 }
 
@@ -105,12 +147,9 @@ type fallbackState struct {
 	// ret is each chat's planned way back, by chat: every chat follows the
 	// order on its own model (owner, 2026-10-24).
 	ret map[string]*fallback.Return
-	// now is the clock, send continues a chat and try sends the hidden
-	// request that tests an account (cliagent.TryAccount); tests replace
-	// them.
+	// now is the clock and send continues a chat; tests replace them.
 	now  func() time.Time
 	send func(sessionID string)
-	try  func(ctx context.Context, kind catwalk.Type, account, model string) error
 }
 
 func (s *fallbackState) clock() time.Time {
@@ -160,7 +199,7 @@ func fallbackKind(cfg *config.Config, provider string) catwalk.Type {
 // limits the account shares and the model's own. The accounts and models
 // that ran out, and the accounts this decision skipped, count as full.
 func (c *coordinator) fallbackReadings(now time.Time, skip map[fallback.Account]bool) fallback.Readings {
-	c.dropRefilled()
+	c.dropRefilled(now)
 	c.fallback.mu.Lock()
 	out := make(map[outKey]fallbackOut, len(c.fallback.out))
 	for k, o := range c.fallback.out {
@@ -229,7 +268,7 @@ func (c *coordinator) fallbackReadings(now time.Time, skip map[fallback.Account]
 // remains on the account.
 func (c *coordinator) markOut(acct fallback.Account, model string, err error, now time.Time) {
 	if isCapacityError(err) {
-		o := fallbackOut{until: now.Add(fallbackCapacityOut), known: true, room: 100}
+		o := fallbackOut{until: now.Add(fallbackCapacityOut), known: true, room: 100, sticky: true}
 		key := outKey{acct: acct, model: model}
 		c.fallback.mu.Lock()
 		if c.fallback.out == nil {
@@ -245,19 +284,35 @@ func (c *coordinator) markOut(acct fallback.Account, model string, err error, no
 		o = fallbackOut{until: reset, known: true}
 	}
 	key := outKey{acct: acct}
-	if cliagent.LimitNamesModel(acct.Kind, acct.ID, model, err.Error()) {
+	// Scope to the model when the error names it, or when the tool tracks
+	// limits per model group only (such as AGY, where Claude and Gemini have
+	// separate quotas and readingSnapshot(acct, "") would return nothing).
+	perModelOnly := acct.Kind == config.TypeAGYCLI ||
+		(len(cliagent.AccountLimits(acct.Kind, acct.ID, "")) == 0 && len(cliagent.AccountLimits(acct.Kind, acct.ID, model)) > 0)
+	if model != "" && (perModelOnly || cliagent.LimitNamesModel(acct.Kind, acct.ID, model, err.Error())) {
 		key.model = model
 	}
-	// With no reading to compare, only the reset time ends the mark.
-	o.room = 100
-	if room, ok := readingRoom(acct, key.model); ok {
+	if room, reset, ok := readingSnapshot(acct, key.model, now); ok {
 		o.room = room
+		o.windowReset = reset
 	}
 	c.fallback.mu.Lock()
 	if c.fallback.out == nil {
 		c.fallback.out = map[outKey]fallbackOut{}
 	}
 	c.fallback.out[key] = o
+	c.fallback.mu.Unlock()
+	c.saveFallbackMemory()
+}
+
+// markAuthOut marks an account unusable for fallbackGuessOut after a sign-in
+// rejection so quota readings alone cannot bounce a chat back onto it.
+func (c *coordinator) markAuthOut(acct fallback.Account, now time.Time) {
+	c.fallback.mu.Lock()
+	if c.fallback.out == nil {
+		c.fallback.out = map[outKey]fallbackOut{}
+	}
+	c.fallback.out[outKey{acct: acct}] = fallbackOut{until: now.Add(fallbackGuessOut), room: 100, sticky: true}
 	c.fallback.mu.Unlock()
 	c.saveFallbackMemory()
 }
@@ -343,18 +398,24 @@ func (c *coordinator) fallbackBeforeTurn(ctx context.Context, sessionID string) 
 	}
 	b := route.Blocks[route.at]
 	acct := fallback.BlockAccount(b, c.providerKind)
+	checks := c.checks(ctx)
 	var curReading fallback.Reading
 	if c.interactiveTurn(ctx) {
 		curReading = c.fallbackReadings(c.fallback.clock(), nil)(acct, cur.Model, b.MoveAtPercent)
+		if fallback.Full(curReading, b.MoveAtPercent) {
+			// Verify live before switching away: the account may have refilled
+			// since its last cached reading or out mark.
+			curReading, _ = checks.read(acct, cur.Model, b.MoveAtPercent)
+		}
 	} else {
 		// A fresh `crush run` process starts with no cached usage readings; check
 		// the current account's live usage before deciding whether to move off it.
-		curReading, _ = c.checks(ctx).read(acct, cur.Model, b.MoveAtPercent)
+		curReading, _ = checks.read(acct, cur.Model, b.MoveAtPercent)
 	}
 	if !fallback.Full(curReading, b.MoveAtPercent) {
 		return
 	}
-	c.applyFallback(ctx, sessionID, route, false)
+	c.applyFallbackWithChecks(ctx, sessionID, route, false, false, checks)
 }
 
 // nonInteractiveFallbackMoves bounds fallback moves inside one `crush run`.
@@ -587,6 +648,10 @@ func (c *coordinator) applyFallback(ctx context.Context, sessionID string, order
 }
 
 func (c *coordinator) applyFallbackReason(ctx context.Context, sessionID string, order fallbackRoute, resume, capacity bool) bool {
+	return c.applyFallbackWithChecks(ctx, sessionID, order, resume, capacity, nil)
+}
+
+func (c *coordinator) applyFallbackWithChecks(ctx context.Context, sessionID string, order fallbackRoute, resume, capacity bool, checks *fallbackChecks) bool {
 	noRefill := map[fallback.Account]bool{}
 	at := order.at
 	cfg := c.cfg.Config()
@@ -606,7 +671,8 @@ func (c *coordinator) applyFallbackReason(ctx context.Context, sessionID string,
 		if !resume {
 			ret = c.chatReturn(sessionID)
 		}
-		act := c.decide(ctx, order, ret, noRefill)
+		act := c.decideWithChecks(ctx, order, ret, noRefill, checks)
+		checks = nil
 		if ctx.Err() != nil || (c.tasks != nil && c.tasks.isClosing()) || (!resume && act.Kind == fallback.Wait) {
 			return false
 		}

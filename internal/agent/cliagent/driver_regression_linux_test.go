@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/jsonfile"
 	"github.com/charmbracelet/crush/internal/message"
@@ -253,26 +254,14 @@ func TestAGYUsageReportUsesFetchDeadline(t *testing.T) {
 
 func TestRefreshLimitsCoalescesPendingFetch(t *testing.T) {
 	kind := config.TypeAGYCLI
-	previous := limitFetchers[kind]
-	limitStore.Lock()
-	previousTime := limitStore.fetched[limitKey{kind: kind}]
-	delete(limitStore.fetched, limitKey{kind: kind})
-	limitStore.Unlock()
-	t.Cleanup(func() {
-		limitFetchers[kind] = previous
-		limitStore.Lock()
-		if limitStore.fetched == nil {
-			limitStore.fetched = map[limitKey]time.Time{}
-		}
-		limitStore.fetched[limitKey{kind: kind}] = previousTime
-		limitStore.Unlock()
-	})
 	entered, release := make(chan struct{}), make(chan struct{})
-	limitFetchers[kind] = func(context.Context) ([]Limit, error) {
-		close(entered)
-		<-release
-		return nil, context.Canceled
-	}
+	t.Cleanup(SetLimitFetchersForTest(map[catwalk.Type]func(context.Context) ([]Limit, error){
+		kind: func(context.Context) ([]Limit, error) {
+			close(entered)
+			<-release
+			return nil, context.Canceled
+		},
+	}))
 	finished := make(chan bool, 1)
 	go func() { finished <- RefreshLimits(t.Context(), kind) }()
 	<-entered

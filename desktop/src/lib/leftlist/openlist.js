@@ -46,7 +46,32 @@ export function listedRows(open, options = {}) {
   // source of a branch link independently of where its status is read.
   const others = new Set();
   const outside = new Set(chats.filter((c) => !here(c.dir)).map((c) => c.id));
-  const records = Object.values(byId);
+  const listedById = new Map(chats.map((c) => [c.id, c]));
+  const realTitle = (value) => {
+    const text = typeof value === "string" ? value.trim() : "";
+    return text && text !== "New Session" ? text : "";
+  };
+  const outsideTitle = (id, liveTitle = "") => {
+    const state = states[id];
+    const saved = catalog[id];
+    const listedChat = listedById.get(id);
+    return (
+      realTitle(state?.title) ||
+      realTitle(liveTitle) ||
+      realTitle(saved?.Title) ||
+      realTitle(listedChat?.title) ||
+      liveTitle ||
+      state?.title ||
+      saved?.Title ||
+      listedChat?.title ||
+      "New Session"
+    );
+  };
+  const records = Object.values(byId).map((s) => {
+    if (!outside.has(s.id)) return s;
+    const title = outsideTitle(s.id, s.title);
+    return title === s.title ? s : { ...s, title };
+  });
   const known = new Set(records.map((s) => s.id));
   for (const c of chats) {
     if (byId[c.id]) continue;
@@ -58,7 +83,7 @@ export function listedRows(open, options = {}) {
     records.push({
       ...state,
       id: c.id,
-      title: state.title || saved?.Title || c.title || "New Session",
+      title: outsideTitle(c.id),
       created_at: saved?.CreatedAt ?? 0,
       updated_at: saved?.UpdatedAt ?? 0,
       lock_state: lock,

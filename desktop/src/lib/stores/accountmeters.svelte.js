@@ -18,7 +18,7 @@ import { cliState, loadCLIState } from "../accounts/state.svelte.js";
 import { api } from "../engine/api.js";
 import { AGY, CLAUDE, CODEX } from "../fallback/blocks.js";
 import { fallback, loadFallback, normalizeStopRule, stopRuleKey } from "../fallback/store.svelte.js";
-import { meterLevel, nameWords, usageWindows } from "../footer.js";
+import { limitWindows, meterLevel, nameWords, usageWindows } from "../footer.js";
 import { leftPercent, limits, limitsKey, readTime } from "./limits.svelte.js";
 
 const KEY = "crush-desktop.account-meters";
@@ -41,7 +41,7 @@ export const accountMeters = $state({
   collapsed: readFlag(ACCOUNTS_COLLAPSED_KEY),
 });
 
-const metersActive = () => accountMeters.on || accountMeters.totalsOn;
+const metersActive = () => accountMeters.on || accountMeters.totalsOn || accountMeters.hideTopLimits;
 
 // The tools with sign-ins (config.AccountKinds), then those without.
 const GROK = "grok-cli";
@@ -113,6 +113,7 @@ export function setTotalsHideTopLimits(hide) {
   } catch {
     // Not kept past this run; the switch still works.
   }
+  restart();
 }
 
 // The listed tools, in LIST_KINDS order: those with a signed-in account, and
@@ -412,6 +413,131 @@ export function providerTotals({ accounts = [], byKind = {}, inUse = { kind: "",
       families,
     };
   });
+}
+
+// Combined usage windows for the shown chat's provider and model (owner,
+// 2026-12-06): mirrors providerTotals' usable-pool math (reserving fallback
+// hold-backs and stop-rule floors) and records each window's soonest future
+// reset among signed-in accounts that are not already at 100% left ("more in").
+export function modelTotalWindows({
+  kind = "",
+  model = "",
+  accounts = [],
+  byKind = {},
+  fallbackOrder = null,
+  stopRules = null,
+  providers = null,
+  now = Date.now(),
+  cliSignedIn = null,
+} = {}) {
+  if (!kind) return [];
+  if (kind === "opencode-cli" && cliSignedIn && cliSignedIn[kind] === false) return [];
+  const known = (accounts ?? []).filter((a) => a.kind === kind);
+  let logins;
+  if (known.length > 0) {
+    logins = known.filter((a) => a.signed_in);
+  } else {
+    const seenIds = new Set();
+    logins = [];
+    for (const r of Object.values(byKind ?? {})) {
+      if (r?.kind !== kind) continue;
+      const id = r.account ?? "";
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      logins.push({ id, kind, name: TOOL_NAMES[kind], signed_in: true });
+    }
+    if (logins.length === 0) logins = [{ id: "", kind, name: TOOL_NAMES[kind], signed_in: true }];
+  }
+  if (logins.length === 0) return [];
+
+  const readAccounts = [];
+  let hasChecking = false;
+  for (const a of logins) {
+    const reading = byKind[limitsKey(kind, a.id)] ?? null;
+    if (!readTime(reading?.read_at)) {
+      if (reading?.state !== "error") hasChecking = true;
+      continue;
+    }
+    const matched = limitWindows(reading, model, now) ?? [];
+    const rawWindows = usageWindows(reading.windows ?? [], model);
+    const rule = stopRules?.[stopRuleKey(kind, a.id)] ?? a.stop_rule ?? null;
+    readAccounts.push({ id: a.id, rule, matched, rawWindows });
+  }
+  if (readAccounts.length === 0) return hasChecking ? null : [];
+
+  const bucketOrder = [];
+  const buckets = new Map();
+  for (const acct of readAccounts) {
+    const byGroup = new Map();
+    for (const w of acct.matched) {
+      const span = w.span ?? w.name;
+      const family = w.family ?? "";
+      const famKey = family.toLowerCase();
+      const key = `${famKey}\0${span}`;
+      if (!buckets.has(key)) {
+        buckets.set(key, { name: w.name, span, family, entries: [], soonestReset: null });
+        bucketOrder.push(key);
+      }
+      let spanMap = byGroup.get(famKey);
+      if (!spanMap) {
+        spanMap = new Map();
+        byGroup.set(famKey, spanMap);
+      }
+      const prev = spanMap.get(span);
+      if (!prev || w.left < prev.left) {
+        spanMap.set(span, { left: w.left, resetsIn: w.resetsIn });
+      }
+    }
+
+    for (const [famKey, spanMap] of byGroup) {
+      const partsBySpan = Object.fromEntries(
+        SPAN_WINDOWS.map((s) => {
+          const p = spanMap.get(s);
+          return [s, p ? { left: Math.round(p.left) } : null];
+        }),
+      );
+      const isSubFamily = Boolean(famKey);
+      const groupRaw = isSubFamily
+        ? acct.rawWindows.filter((rw) => rw.model && rw.model.toLowerCase().includes(famKey))
+        : acct.rawWindows;
+      const fallbackRes = accountReserve({
+        fallbackOrder,
+        providers,
+        kind,
+        accountId: acct.id,
+        windows: groupRaw.length > 0 ? groupRaw : acct.rawWindows,
+        subFamily: isSubFamily,
+      });
+      for (const [span, item] of spanMap) {
+        const key = `${famKey}\0${span}`;
+        const bucket = buckets.get(key);
+        const stopRes = stopRuleReserve({ rule: acct.rule, spanName: span, partsBySpan });
+        const reserve = Math.max(fallbackRes, stopRes);
+        bucket.entries.push({ left: Math.round(item.left), reserve });
+        // Soonest future refill among accounts that can add usable quota (not
+        // already at 100% left and not 100%-reserved).
+        if (reserve < 100 && item.left < 100 && item.resetsIn != null && item.resetsIn > 0) {
+          bucket.soonestReset = bucket.soonestReset === null ? item.resetsIn : Math.min(bucket.soonestReset, item.resetsIn);
+        }
+      }
+    }
+  }
+
+  const out = [];
+  for (const key of bucketOrder) {
+    const bucket = buckets.get(key);
+    const combined = combineParts(bucket.entries);
+    if (!combined) continue;
+    out.push({
+      name: bucket.name,
+      left: combined.left,
+      resetsIn: bucket.soonestReset,
+      total: true,
+      ...(bucket.family ? { family: bucket.family } : {}),
+      ...(bucket.span !== bucket.name ? { span: bucket.span } : {}),
+    });
+  }
+  return out;
 }
 
 // Column indices to draw: Month (index 2) hides in both views whenever no

@@ -5,7 +5,7 @@
 import { untrack } from "svelte";
 import { api } from "../engine/api.js";
 import { folderChatStates } from "../engine/commands.js";
-import { onEvent, onFolderEvent } from "../engine/events.js";
+import { onEvent, onFolderEvent, onFolderResync } from "../engine/events.js";
 import { conn, inFolder } from "./connection.svelte.js";
 import { openChats } from "./openchats.svelte.js";
 import { readStart, sessions, setChatState } from "./sessions.svelte.js";
@@ -80,6 +80,11 @@ onFolderEvent("chat_state", (_kind, s) => {
     folders.byId = { ...folders.byId, [s.id]: { ...folders.byId[s.id], Title: state.title } };
   }
   if (sessions.byId[s.id]) setChatState(s.id, state);
+});
+
+onFolderResync(() => {
+  if (conn.state !== "connected") return;
+  loadStates();
 });
 
 let timer = null;

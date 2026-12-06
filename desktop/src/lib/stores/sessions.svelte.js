@@ -218,7 +218,10 @@ export function setChatState(id, state, since = null) {
   // event carries a read the helper made at some earlier moment.
   if (since !== null && state.is_busy !== true && !changedSince(id, "busy", since)) stopping.delete(id);
   const busyNow = !stopping.has(id) && state.is_busy === true;
-  sessions.byId[id] = { ...stored, is_busy: busyNow, has_unfinished_work: state.has_unfinished_work === true, pending_prompt: state.pending_prompt ?? "" };
+  const incomingTitle = typeof state.title === "string" ? state.title.trim() : "";
+  const hasRealStored = Boolean(stored.title && stored.title !== "New Session");
+  const title = !incomingTitle || (incomingTitle === "New Session" && hasRealStored) ? stored.title : incomingTitle;
+  sessions.byId[id] = { ...stored, title, is_busy: busyNow, has_unfinished_work: state.has_unfinished_work === true, pending_prompt: state.pending_prompt ?? "" };
   if (busyNow) sessions.live[id] = true;
   else delete sessions.live[id];
 }

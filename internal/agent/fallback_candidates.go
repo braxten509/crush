@@ -4,6 +4,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -41,6 +42,13 @@ func hasOwnFallbackList(settings config.FallbackOrder, provider, model string) b
 }
 
 func (c *coordinator) fallbackRoute(start, cur config.SelectedModel, parent *string) fallbackRoute {
+	// Pick up newly added accounts or updated fallback settings immediately
+	// without waiting for the background config watcher.
+	if c.cfg != nil && c.cfg.ChangedOnDisk() {
+		if err := c.cfg.ReloadFromDisk(context.Background()); err != nil {
+			slog.Debug("Could not reload config before fallback decision", "error", err)
+		}
+	}
 	cfg := c.cfg.Config()
 	var r fallbackRoute
 	kind := c.providerKind(cur.Provider)
@@ -111,19 +119,19 @@ func (c *coordinator) fallbackRoute(start, cur config.SelectedModel, parent *str
 	return r
 }
 
-// One usage lookup per account per decision. A failed lookup can keep a
-// known limit, but cannot confirm that a candidate has room.
+// One live usage lookup per account per decision. Never guesses or sends a
+// hidden probe: a tool with a usage meter must confirm room live before a
+// switch (owner, 2026-12-06).
 type fallbackChecks struct {
 	c       *coordinator
 	ctx     context.Context
 	results map[fallback.Account]error
-	probes  map[outKey]bool
 }
 
 var errSignedOut = errors.New("account is signed out")
 
 func (c *coordinator) checks(ctx context.Context) *fallbackChecks {
-	return &fallbackChecks{c: c, ctx: ctx, results: make(map[fallback.Account]error), probes: make(map[outKey]bool)}
+	return &fallbackChecks{c: c, ctx: ctx, results: make(map[fallback.Account]error)}
 }
 
 func (f *fallbackChecks) read(a fallback.Account, model string, moveAt float64) (fallback.Reading, error) {
@@ -141,120 +149,98 @@ func (f *fallbackChecks) read(a fallback.Account, model string, moveAt float64) 
 		}
 		f.results[a] = err
 	}
-	r := f.c.fallbackReadings(f.c.fallback.clock(), nil)(a, model, moveAt)
 	if errors.Is(err, cliagent.ErrAGYSignedOut) || err == errSignedOut || f.ctx.Err() != nil {
 		return fallback.Reading{Known: true, Used: 100}, err
 	}
-	if a.Kind == config.TypeAGYCLI && (err != nil || !r.Known) {
-		// A model probe can confirm that a turn works, but cannot measure
-		// a user-defined usage threshold. Keep actual refusals in force.
-		if (moveAt > 0 && moveAt < 100) || f.activeRefusal(a, model) {
-			r.Known, r.Used = true, 100
-		} else {
-			r.Known = false
+	r := f.c.fallbackReadings(f.c.fallback.clock(), nil)(a, model, moveAt)
+	if errors.Is(err, cliagent.ErrNoUsageSource) {
+		// Pay-per-use API providers have no usage meter; allow them unless a
+		// real turn refusal currently marks them out.
+		if r.Known {
+			return r, err
 		}
-		return r, err
+		return fallback.Reading{Known: true}, nil
 	}
-	if err != nil && !fallback.Full(r, moveAt) {
-		r.Known = false
+	if err != nil || !r.Known {
+		// Unverified usage: preserve any known OpenAt for wait scheduling, but
+		// treat the account as full so fallback never switches blindly.
+		r.Known, r.Used = true, 100
 	}
 	return r, err
 }
 
-// activeRefusal checks the failures of real turns independently of cached
-// usage numbers, which may be stale after a failed AGY refresh.
-func (f *fallbackChecks) activeRefusal(a fallback.Account, model string) bool {
-	now := f.c.fallback.clock()
-	f.c.fallback.mu.Lock()
-	defer f.c.fallback.mu.Unlock()
-	for key, mark := range f.c.fallback.out {
-		if key.acct == a && now.Before(mark.until) &&
-			(key.model == "" || cliagent.SameLimitModel(a.Kind, a.ID, key.model, model)) {
-			return true
-		}
-	}
-	return false
-}
-
-// Unknown accounts enter only the last pass. For CLIs with a working
-// usage meter, keep the existing quiet probe as a last resort.
-func (f *fallbackChecks) reading(allowUnknown bool) fallback.Readings {
+func (f *fallbackChecks) reading() fallback.Readings {
 	return func(a fallback.Account, model string, moveAt float64) fallback.Reading {
-		r, err := f.read(a, model, moveAt)
-		if r.Known {
-			return r
-		}
-		if allowUnknown && f.ctx.Err() == nil {
-			key := outKey{acct: a, model: model}
-			ready, probed := f.probes[key]
-			if !probed {
-				if a.Kind == config.TypeAGYCLI {
-					ready = f.c.tryFallback(f.ctx, a, model)
-				} else {
-					ready = err == nil || errors.Is(err, cliagent.ErrNoUsageSource) || f.c.tryFallback(f.ctx, a, model)
-				}
-				f.probes[key] = ready
-			}
-			if ready {
-				return fallback.Reading{Known: true}
-			}
-		}
-		return fallback.Reading{Known: true, Used: 100}
+		r, _ := f.read(a, model, moveAt)
+		return r
 	}
 }
 
 func (c *coordinator) decide(ctx context.Context, route fallbackRoute, ret *fallback.Return, noRefill map[fallback.Account]bool) fallback.Action {
+	return c.decideWithChecks(ctx, route, ret, noRefill, nil)
+}
+
+func (c *coordinator) decideWithChecks(ctx context.Context, route fallbackRoute, ret *fallback.Return, noRefill map[fallback.Account]bool, checks *fallbackChecks) fallback.Action {
 	at := route.at
 	from := route.Blocks[at]
 	acct := fallback.BlockAccount(from, c.providerKind)
 	saved := route.FallbackOrder
 	saved.Blocks = saved.Blocks[:route.saved]
-	checks := c.checks(ctx)
+	if checks == nil {
+		checks = c.checks(ctx)
+	}
 	now := c.fallback.clock()
 	current := c.fallbackReadings(now, nil)(acct, from.Model, from.MoveAtPercent)
+	fresh := checks.reading()
+	read := func(a fallback.Account, model string, moveAt float64) fallback.Reading {
+		if a == acct && model == from.Model {
+			return current
+		}
+		return fresh(a, model, moveAt)
+	}
+	for _, i := range route.preferred {
+		b := route.Blocks[i]
+		if !fallback.Full(fresh(fallback.BlockAccount(b, c.providerKind), b.Model, b.MoveAtPercent), b.MoveAtPercent) {
+			return fallback.Action{Kind: fallback.Switch, Block: i}
+		}
+	}
+	if ret != nil && ret.Block >= 0 && ret.Block < route.saved && ret.Block != at && !now.Before(ret.At) {
+		b := saved.Blocks[ret.Block]
+		if b.Type == config.FallbackUse && !b.KeepModel && !fallback.Full(read(fallback.BlockAccount(b, c.providerKind), b.Model, b.MoveAtPercent), b.MoveAtPercent) {
+			return fallback.Action{Kind: fallback.Switch, Block: ret.Block}
+		}
+	}
 	var act fallback.Action
-	for _, last := range []bool{false, true} {
-		fresh := checks.reading(last)
-		read := func(a fallback.Account, model string, moveAt float64) fallback.Reading {
-			if a == acct && model == from.Model {
-				return current
-			}
-			return fresh(a, model, moveAt)
-		}
-		for _, i := range route.preferred {
-			b := route.Blocks[i]
-			if !fallback.Full(fresh(fallback.BlockAccount(b, c.providerKind), b.Model, b.MoveAtPercent), b.MoveAtPercent) {
-				return fallback.Action{Kind: fallback.Switch, Block: i}
-			}
-		}
-		if ret != nil && ret.Block >= 0 && ret.Block < route.saved && ret.Block != at && !now.Before(ret.At) {
-			b := saved.Blocks[ret.Block]
-			if b.Type == config.FallbackUse && !b.KeepModel && !fallback.Full(read(fallback.BlockAccount(b, c.providerKind), b.Model, b.MoveAtPercent), b.MoveAtPercent) {
-				return fallback.Action{Kind: fallback.Switch, Block: ret.Block}
-			}
-		}
-		if at < route.saved {
-			act = fallback.OnOut(saved, c.providerKind, at, read, now, noRefill)
-		} else {
-			act = fallback.FromStart(saved, c.providerKind, read, now, noRefill)
-		}
-		if act.Kind == fallback.Switch || act.Kind == fallback.Refill {
-			return act
-		}
+	if at < route.saved {
+		act = fallback.OnOut(saved, c.providerKind, at, read, now, noRefill)
+	} else {
+		act = fallback.FromStart(saved, c.providerKind, read, now, noRefill)
+	}
+	if act.Kind == fallback.Stay && len(route.preferred) > 0 {
+		act = soonestResetWait(route, at, current, read, c.providerKind, now)
 	}
 	return act
 }
 
-func (c *coordinator) tryFallback(ctx context.Context, a fallback.Account, model string) bool {
-	try := c.fallback.try
-	if try == nil {
-		try = cliagent.TryAccount
+// soonestResetWait picks the earliest known reset across the current account
+// and same-provider preferred accounts when no saved fallback blocks exist and
+// every candidate is full. Prefers the current account on a tie.
+func soonestResetWait(route fallbackRoute, at int, current fallback.Reading, read fallback.Readings, kindOf fallback.KindOf, now time.Time) fallback.Action {
+	best := fallback.Action{Kind: fallback.Stay}
+	consider := func(idx int, r fallback.Reading) {
+		if !r.OpenAt.After(now) {
+			return
+		}
+		if best.Kind == fallback.Stay || r.OpenAt.Before(best.Until) || (idx == at && r.OpenAt.Equal(best.Until)) {
+			best = fallback.Action{Kind: fallback.Wait, Block: idx, Until: r.OpenAt}
+		}
 	}
-	err := try(ctx, a.Kind, a.ID, model)
-	if isUsageLimit(err) {
-		c.markOut(a, model, err, c.fallback.clock())
+	consider(at, current)
+	for _, i := range route.preferred {
+		b := route.Blocks[i]
+		consider(i, read(fallback.BlockAccount(b, kindOf), b.Model, b.MoveAtPercent))
 	}
-	return err == nil
+	return best
 }
 
 const fallbackReadyTimeout = 25 * time.Second

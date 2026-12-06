@@ -83,6 +83,12 @@ type savedOut struct {
 	// Room is the percent the usage reading still showed when it ran
 	// out; a later reading with more room means it refilled.
 	Room float64 `json:"room,omitempty"`
+	// WindowReset is the earliest future window reset seen when it ran out;
+	// a later reading whose reset moved past it also proves a refill.
+	WindowReset time.Time `json:"window_reset,omitzero"`
+	// Sticky marks non-quota blocks (capacity cooldowns and sign-in errors)
+	// that quota readings must not clear early.
+	Sticky bool `json:"sticky,omitempty"`
 }
 
 // savedReturn is the fallback order's planned way back to a block.
@@ -295,7 +301,17 @@ func (c *coordinator) saveFallbackMemory() {
 	c.fallback.mu.Lock()
 	out := make([]savedOut, 0, len(c.fallback.out))
 	for k, o := range c.fallback.out {
-		out = append(out, savedOut{Kind: string(k.acct.Kind), ID: k.acct.ID, Model: k.model, Until: o.until, Room: o.room, Known: o.known, Scoped: true})
+		out = append(out, savedOut{
+			Kind:        string(k.acct.Kind),
+			ID:          k.acct.ID,
+			Model:       k.model,
+			Until:       o.until,
+			Room:        o.room,
+			WindowReset: o.windowReset,
+			Sticky:      o.sticky,
+			Known:       o.known,
+			Scoped:      true,
+		})
 	}
 	var ret map[string]savedReturn
 	for sessionID, r := range c.fallback.ret {
@@ -333,10 +349,22 @@ func (c *coordinator) loadFallbackMemory() {
 		if !o.Until.After(now) || !o.Scoped {
 			continue // its limit has reset since, or an older Crush's entry
 		}
+		// Earlier versions saved AGY quota marks with an empty model and room
+		// 100, which blocked every model group until the reset date and could
+		// never clear on refill. Drop those legacy entries on load.
+		if o.Kind == string(config.TypeAGYCLI) && o.Model == "" && !o.Sticky {
+			continue
+		}
 		if c.fallback.out == nil {
 			c.fallback.out = map[outKey]fallbackOut{}
 		}
-		c.fallback.out[outKey{acct: fallback.Account{Kind: catwalk.Type(o.Kind), ID: o.ID}, model: o.Model}] = fallbackOut{until: o.Until, known: o.Known, room: o.Room}
+		c.fallback.out[outKey{acct: fallback.Account{Kind: catwalk.Type(o.Kind), ID: o.ID}, model: o.Model}] = fallbackOut{
+			until:       o.Until,
+			known:       o.Known,
+			room:        o.Room,
+			windowReset: o.WindowReset,
+			sticky:      o.Sticky,
+		}
 	}
 	for sessionID, r := range saved.Returns {
 		if c.fallback.ret == nil {

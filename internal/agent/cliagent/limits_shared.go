@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/lock"
 	"github.com/fsnotify/fsnotify"
 	"github.com/google/uuid"
@@ -431,6 +432,11 @@ func WatchSharedLimits() func() {
 // another sign-in of the same tool was asked, by any engine, and notes
 // this ask. Asking the same sign-in again waits for nothing.
 func waitSignInGap(ctx context.Context, k limitKey) {
+	// Each AGY account uses its own sandboxed keyring login and CLI call, so
+	// spacing accounts out by several seconds only stalls live fallback checks.
+	if k.kind == config.TypeAGYCLI {
+		return
+	}
 	dir := sharedLimitsDir()
 	if dir == "" {
 		return

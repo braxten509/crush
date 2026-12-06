@@ -19,9 +19,12 @@
 // Everything is read from the stores' state (design 1.5.3); nothing here asks
 // the engine for anything. panel.needsInit is the answer HelpSheet asks for
 // when help opens with no chat shown.
+import { cliState } from "../../lib/accounts/state.svelte.js";
 import { compactionLimit } from "../../lib/compaction.js";
+import { fallback } from "../../lib/fallback/store.svelte.js";
 import { cliKind, footerItems, limitKind, limitWindows, meterModel, modelInfo } from "../../lib/footer.js";
 import { fileRows, modifiedFiles } from "../../lib/modified.js";
+import { accountMeters, modelTotalWindows } from "../../lib/stores/accountmeters.svelte.js";
 import { composer, focusField, hasChips } from "../../lib/stores/composer.svelte.js";
 import { conn } from "../../lib/stores/connection.svelte.js";
 import { limits, limitsKey } from "../../lib/stores/limits.svelte.js";
@@ -65,10 +68,27 @@ function readingNow() {
 }
 
 // The agent CLI's windows for the model: null while checking, [] for none.
-function windowsNow(now) {
+// When top-right totals mode is on, combines all signed-in accounts of that
+// provider for the active chat's model instead of one account.
+function windowsNow(now, { totals = false } = {}) {
   const agent = agentNow();
   const kind = limitKind(agent, ws.providers);
-  return kind ? limitWindows(readingNow(), agent?.model_cfg?.model ?? "", now) : [];
+  if (!kind) return [];
+  const model = agent?.model_cfg?.model ?? "";
+  if (totals) {
+    return modelTotalWindows({
+      kind,
+      model,
+      accounts: fallback.accounts,
+      byKind: limits.byKind,
+      fallbackOrder: fallback.order,
+      stopRules: fallback.stopRules,
+      providers: ws.providers,
+      cliSignedIn: cliState.loaded ? cliState.providers : null,
+      now,
+    });
+  }
+  return limitWindows(readingNow(), model, now);
 }
 
 // The account the agent runs on, with its free refills (Codex), for the
@@ -97,7 +117,8 @@ export function meterNow(now = Date.now()) {
   const agent = agentNow();
   const session = shownSession();
   const limit = compactionLimit({ agent, session, providers: ws.providers, options: ws.config?.options });
-  return meterModel({ items: footerItems(ws.config), session, limit, limits: windowsNow(now), api: Boolean(agent?.model_cfg?.provider) && !cliKind(agent, ws.providers), refills: refillNow().count });
+  const totals = Boolean(accountMeters.hideTopLimits) && Boolean(limitKind(agent, ws.providers));
+  return meterModel({ items: footerItems(ws.config), session, limit, limits: windowsNow(now, { totals }), api: Boolean(agent?.model_cfg?.provider) && !cliKind(agent, ws.providers), refills: refillNow().count, totals });
 }
 
 export function modelNow(now = Date.now()) {

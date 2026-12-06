@@ -140,11 +140,18 @@ function windowId(window) {
   return FOOTER.limitOther;
 }
 
-// A meter's label: "5-HOUR", "WEEK", else the window's name; a family's own
-// limit beside a wider one leads with the family ("FABLE WEEK", "ARGON WEEK").
+// A meter's label: "5-HOUR", "WEEK", else the window's name; combined totals
+// shorten "5-HOUR" to "5H" and "MONTHLY" to "MONTH" so "(TOTAL)" fits beside
+// it on one line (owner, 2026-12-06). A family's own limit beside a wider one
+// leads with the family ("FABLE WEEK", "ARGON WEEK").
 function windowLabel(window) {
   const span = windowSpan(window);
-  const label = span === "5h" ? "5-HOUR" : span === "Weekly" ? "WEEK" : span.toUpperCase();
+  let label;
+  if (window.total) {
+    label = span === "5h" ? "5H" : span === "Weekly" ? "WEEK" : span === "Monthly" ? "MONTH" : span.toUpperCase();
+  } else {
+    label = span === "5h" ? "5-HOUR" : span === "Weekly" ? "WEEK" : span.toUpperCase();
+  }
   return window.family && SPANS.has(span) ? `${String(window.family).toUpperCase()} ${label}` : label;
 }
 
@@ -167,11 +174,14 @@ function tokenWords(session, limit) {
   return { used, tokens, context, left };
 }
 
-// A limit window's words: "5h 14% left", and " resets 2h41m" when asked for
-// and the reset is still ahead (composer_footer.go:318-334).
+// A limit window's words: "5h 14% left", and "resets 2h41m" (or "more in
+// 2h41m" for combined provider totals) when asked for and the reset is still
+// ahead (composer_footer.go:318-334).
 function windowWords(window, showResets) {
-  const text = `${windowName(window)} ${goFixed(window.left, 0)}% left`;
-  const resets = showResets && window.resetsIn != null && window.resetsIn > 0 ? `resets ${shortDuration(window.resetsIn)}` : "";
+  const name = window.total ? `${windowName(window)} (total)` : windowName(window);
+  const text = `${name} ${goFixed(window.left, 0)}% left`;
+  const prefix = window.total ? "more in" : "resets";
+  const resets = showResets && window.resetsIn != null && window.resetsIn > 0 ? `${prefix} ${shortDuration(window.resetsIn)}` : "";
   return { text, resets };
 }
 
@@ -234,7 +244,7 @@ export function meterLevel(left) {
 // model's CLI reports none (an API model). Without a chat the context is
 // unknown ("–"). The shown value is the used part, 100 minus the rounded
 // left part, so the two always add up to 100.
-export function meterModel({ items = DEFAULT_FOOTER_ITEMS, session = null, limit = 0, limits = [], api = false, refills = 0 } = {}) {
+export function meterModel({ items = DEFAULT_FOOTER_ITEMS, session = null, limit = 0, limits = [], api = false, refills = 0, totals = false } = {}) {
   const show = (id) => items.includes(id);
   const meters = [];
   const lines = [];
@@ -263,11 +273,11 @@ export function meterModel({ items = DEFAULT_FOOTER_ITEMS, session = null, limit
   if (contextLine.length > 0) lines.push(contextLine.join(" · "));
   if (limits === null) {
     for (const [id, label, name] of [
-      [FOOTER.limit5h, "5-HOUR", "5h"],
-      [FOOTER.limitWeekly, "WEEK", "Weekly"],
+      [FOOTER.limit5h, totals ? "5H" : "5-HOUR", totals ? "5h (total)" : "5h"],
+      [FOOTER.limitWeekly, "WEEK", totals ? "Weekly (total)" : "Weekly"],
     ]) {
       if (!show(id)) continue;
-      meters.push({ id, label, left: 0, text: "checking…", warn: false, level: "", resets: "" });
+      meters.push({ id, label, ...(totals ? { labelNote: "(TOTAL)" } : {}), left: 0, text: "checking…", warn: false, level: "", resets: "" });
       lines.push(`${name} checking…`);
     }
     return { meters, lines, tokens };
@@ -289,6 +299,7 @@ export function meterModel({ items = DEFAULT_FOOTER_ITEMS, session = null, limit
     meters.push({
       id: meterID,
       label: windowLabel(window),
+      ...(window.total ? { labelNote: "(TOTAL)" } : {}),
       left: window.left,
       text: `${goFixed(window.left, 0)}% left`,
       // Under 20 % left (sidebar.go:136-139).

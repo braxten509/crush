@@ -193,9 +193,11 @@ describe("the meters follow the shown chat's model after a change", () => {
     }
   });
 
-  it("hides big usage limit meters when Totals and hideTopLimits are both on, keeping Context and Cost", async () => {
+  it("shows combined top-right totals with (TOTAL) and 'more in' independently of the Totals box", async () => {
+    vi.useFakeTimers();
     const svelte = await import("svelte");
     const { accountMeters } = await import("../../lib/stores/accountmeters.svelte.js");
+    const { fallback } = await import("../../lib/fallback/store.svelte.js");
     const Meters = (await import("./Meters.svelte")).default;
     const prevRect = Range.prototype.getBoundingClientRect;
     const prevRO = globalThis.ResizeObserver;
@@ -206,35 +208,112 @@ describe("the meters follow the shown chat's model after a change", () => {
     };
     let mounted;
     try {
-      await showChat("claude-code");
-      accountMeters.totalsOn = true;
-      accountMeters.hideTopLimits = false;
+      const now = Date.parse("2026-12-06T10:00:00Z");
+      vi.setSystemTime(now);
+      h.routes.set("GET config", {
+        options: { tui: { composer_footer: ["context", "limit_5h", "limit_weekly", "resets"] } },
+        models: {},
+      });
+      h.routes.set("GET providers", [
+        { id: "agy-cli", name: "AGY", type: "agy-cli", models: [{ id: "gemini-4-neon-xhigh" }, { id: "claude-opus-5-5-high" }] },
+      ]);
+      // Account 1 is at 100% left (0% used) with the soonest reset (10m) — must
+      // be ignored for "more in". Account 2 is partly used (40% used = 60% left,
+      // resets in 45m). Account 3 is empty (100% used = 0% left, resets in 2h).
+      // Combined 5h for Gemini = (100 + 60 + 0) / 3 = 53% left, more in 45m.
+      // Claude group has (100 + 0 + 50) / 3 = 50% left on Weekly.
+      h.routes.set("GET /v1/limits", {
+        clis: [
+          {
+            kind: "agy-cli",
+            account: "",
+            state: "ready",
+            read_at: "2026-12-06T09:59:00Z",
+            windows: [
+              { name: "5h", model: "Gemini 4 Neon", used: 0, resets_at: "2026-12-06T10:10:00Z" },
+              { name: "Weekly", model: "Gemini 4 Neon", used: 0, resets_at: "2026-12-07T10:00:00Z" },
+              { name: "Weekly", model: "claude 5.5", used: 0, resets_at: "2026-12-08T10:00:00Z" },
+            ],
+          },
+          {
+            kind: "agy-cli",
+            account: "agy-2",
+            state: "ready",
+            read_at: "2026-12-06T09:59:00Z",
+            windows: [
+              { name: "5h", model: "Gemini 4 Neon", used: 40, resets_at: "2026-12-06T10:45:00Z" },
+              { name: "Weekly", model: "Gemini 4 Neon", used: 60, resets_at: "2026-12-09T10:00:00Z" },
+              { name: "Weekly", model: "claude 5.5", used: 100, resets_at: "2026-12-07T12:00:00Z" },
+            ],
+          },
+          {
+            kind: "agy-cli",
+            account: "agy-3",
+            state: "ready",
+            read_at: "2026-12-06T09:59:00Z",
+            windows: [
+              { name: "5h", model: "Gemini 4 Neon", used: 100, resets_at: "2026-12-06T12:00:00Z" },
+              { name: "Weekly", model: "Gemini 4 Neon", used: 30, resets_at: "2026-12-08T10:00:00Z" },
+              { name: "Weekly", model: "claude 5.5", used: 50, resets_at: "2026-12-09T10:00:00Z" },
+            ],
+          },
+        ],
+      });
+      fallback.loaded = true;
+      fallback.accounts = [
+        { id: "", kind: "agy-cli", name: "A1", signed_in: true },
+        { id: "agy-2", kind: "agy-cli", name: "A2", signed_in: true },
+        { id: "agy-3", kind: "agy-cli", name: "A3", signed_in: true },
+      ];
+      const { sessions } = await import("../../lib/stores/sessions.svelte.js");
+      h.routes.set("GET agent", agent());
+      await workspace.loadAgent();
+      await workspace.loadConfig();
+      await workspace.loadProviders();
+      await limits.loadLimits();
+      sessions.byId.c = { id: "c", title: "Chat", updated_at: 1, model: { provider: "agy-cli", model: "gemini-4-neon-xhigh", account: "" } };
+      sessions.currentId = "c";
+
+      // Works even when the lower Totals box (totalsOn) is off.
+      accountMeters.totalsOn = false;
+      accountMeters.hideTopLimits = true;
       mounted = svelte.mount(Meters, { target: document.body });
       svelte.flushSync();
 
-      const meterIds = () => [...document.body.querySelectorAll("[data-meter]")].map((el) => el.getAttribute("data-meter"));
-      expect(meterIds()).toEqual(["context", "limit_5h"]);
+      const cell = (id) => document.body.querySelector(`[data-meter="${id}"]`);
+      expect(cell("limit_5h")?.querySelector(".label")?.textContent?.trim()).toBe("5H (TOTAL)");
+      expect(cell("limit_5h")?.querySelector(".value")?.textContent).toContain("53% left");
+      expect(cell("limit_5h")?.querySelector(".resets")?.textContent?.trim()).toBe("more in 45m");
+      expect(cell("limit_weekly")?.querySelector(".label")?.textContent?.trim()).toBe("WEEK (TOTAL)");
+      expect(cell("limit_weekly")?.querySelector(".value")?.textContent).toContain("70% left");
+      expect(cell("limit_weekly")?.querySelector(".resets")?.textContent?.trim()).toBe("more in 2d0h");
 
+      // Switching the chat to AGY Claude totals the Claude group, not Gemini.
+      sessions.byId.c = { id: "c", title: "Chat", updated_at: 2, model: { provider: "agy-cli", model: "claude-opus-5-5-high", account: "" } };
+      svelte.flushSync();
+      expect(cell("limit_weekly")?.querySelector(".value")?.textContent).toContain("50% left");
+      expect(cell("limit_weekly")?.querySelector(".resets")?.textContent?.trim()).toBe("more in 1d2h");
+
+      // Turning the top-right switch off returns to the active account's single meter.
+      accountMeters.hideTopLimits = false;
+      svelte.flushSync();
+      expect(cell("limit_weekly")?.querySelector(".label")?.textContent?.trim()).toBe("WEEK");
+      expect(cell("limit_weekly")?.querySelector(".value")?.textContent).toContain("100% left");
+      expect(cell("limit_weekly")?.querySelector(".resets")?.textContent?.trim()).toBe("resets 2d0h");
+
+      // Pay-per-use API chats still show Cost alongside Context when enabled.
       accountMeters.hideTopLimits = true;
+      sessions.byId.c = { id: "c", title: "Chat", updated_at: 3, cost: 0.42, model: { provider: "anthropic", model: "claude-opus-5-5" } };
       svelte.flushSync();
-      expect(meterIds()).toEqual(["context"]);
-
-      // Turning Totals off brings the big usage limit meters right back.
-      accountMeters.totalsOn = false;
-      svelte.flushSync();
-      expect(meterIds()).toEqual(["context", "limit_5h"]);
-
-      // Pay-per-use API chats still show Cost alongside Context when both switches are on.
-      accountMeters.totalsOn = true;
-      await deliver(ev("session", "updated", { id: "c", title: "Chat", updated_at: 2, cost: 0.42, model: { provider: "anthropic", model: "claude-opus-5-5" } }));
-      svelte.flushSync();
-      expect(meterIds()).toEqual(["context", "cost"]);
+      const meterIds = [...document.body.querySelectorAll("[data-meter]")].map((el) => el.getAttribute("data-meter"));
+      expect(meterIds).toEqual(["context", "cost"]);
     } finally {
       if (mounted) svelte.unmount(mounted);
       Range.prototype.getBoundingClientRect = prevRect;
       globalThis.ResizeObserver = prevRO;
       accountMeters.totalsOn = false;
       accountMeters.hideTopLimits = false;
+      vi.useRealTimers();
     }
   });
 });

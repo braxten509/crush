@@ -74,7 +74,6 @@ func fallbackCoordinator(t *testing.T, blocks []config.FallbackBlock, usage map[
 	}
 	c.limitRetries.poll = time.Millisecond
 	c.fallback.send = func(string) {} // never start a real CLI
-	c.fallback.try = func(context.Context, catwalk.Type, string, string) error { return errors.New("no real CLI in tests") }
 	sess, err := c.sessions.Create(t.Context(), "fallback")
 	require.NoError(t, err)
 	setChatModel(t, c, sess.ID, fallbackModelOf(blocks[0]))
@@ -337,9 +336,9 @@ func TestASwitchSkipsAnAccountWithNoRoomLeft(t *testing.T) {
 	requireMoveLines(t, chatLines(t, c, sid), "Codex 1")
 }
 
-// A meter failure puts an account behind every confirmed destination. If
-// only that account remains, the quiet probe may accept or reject it.
-func TestUnknownFallbackUsageIsTriedLast(t *testing.T) {
+// A meter failure must never cause a blind switch (owner, 2026-12-06): prefer
+// confirmed destinations, and stay put / wait when no account confirms room.
+func TestUnknownFallbackUsageIsNeverPickedBlindly(t *testing.T) {
 	blocks := []config.FallbackBlock{
 		useBlock(config.TypeClaudeCode, "", "opus"),
 		useBlock(config.TypeClaudeCode, "claude-2", "opus"),
@@ -352,27 +351,35 @@ func TestUnknownFallbackUsageIsTriedLast(t *testing.T) {
 				c, sid := fallbackCoordinator(t, blocks, usage, nil)
 				c.cfg.Config().Options.Fallback.AccountsFirst = true
 				usage["claude-code/claude-2"] = -1
-				probes := 0
-				c.fallback.try = func(context.Context, catwalk.Type, string, string) error { probes++; return nil }
-				var got config.SelectedModel
+				if otherUsed == 0 {
+					if worker {
+						hub := &taskHub{c: c, dir: t.TempDir()}
+						task := &Task{ID: "worker", SessionID: sid, ChildID: sid}
+						start := fallbackModelOf(blocks[0])
+						next, ok := hub.subAgentFallback(t.Context(), task, start, start, errOut)
+						require.True(t, ok)
+						require.Equal(t, "codex-cli", next.model.ModelCfg.Provider)
+					} else {
+						require.True(t, c.fallbackOnOut(t.Context(), sid, errOut))
+						require.Equal(t, "codex-cli", chatModelOf(t, c, sid).Provider)
+					}
+					return
+				}
 				if worker {
+					ctx, cancel := context.WithCancel(t.Context())
+					cancel()
 					hub := &taskHub{c: c, dir: t.TempDir()}
 					task := &Task{ID: "worker", SessionID: sid, ChildID: sid}
 					start := fallbackModelOf(blocks[0])
-					next, ok := hub.subAgentFallback(t.Context(), task, start, start, errOut)
-					require.True(t, ok)
-					got = next.model.ModelCfg
-				} else {
-					require.True(t, c.fallbackOnOut(t.Context(), sid, errOut))
-					got = chatModelOf(t, c, sid)
+					_, ok := hub.subAgentFallback(ctx, task, start, start, errOut)
+					require.False(t, ok)
+					return
 				}
-				if otherUsed == 100 {
-					require.Equal(t, "claude-2", got.Account)
-					require.Equal(t, 1, probes)
-				} else {
-					require.Equal(t, "codex-cli", got.Provider)
-					require.Zero(t, probes)
-				}
+				// Interactive chat stays on its current account (planning a wait) instead
+				// of switching to claude-2 whose live usage could not be read.
+				c.fallbackOnOut(t.Context(), sid, errOut)
+				require.Equal(t, "", chatModelOf(t, c, sid).Account)
+				require.Equal(t, "claude-code", chatModelOf(t, c, sid).Provider)
 			})
 		}
 	}
@@ -645,7 +652,7 @@ func TestAGYUsageErrorsTriggerFallback(t *testing.T) {
 			require.Equal(t, "opus", got.Model)
 
 			c.fallback.mu.Lock()
-			out, marked := c.fallback.out[outKey{acct: fallback.Account{Kind: config.TypeAGYCLI}}]
+			out, marked := c.fallback.out[outKey{acct: fallback.Account{Kind: config.TypeAGYCLI}, model: "gemini-4-neon-high"}]
 			c.fallback.mu.Unlock()
 			require.True(t, marked)
 			require.Equal(t, tc.knownReset, out.known)

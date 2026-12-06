@@ -5,7 +5,7 @@
 export const COLUMN_DEFAULTS = { left: 389, right: 453 };
 export const COLUMN_LIMITS = {
   left: { min: 280, max: 560 },
-  right: { min: 320, max: 680 },
+  right: { min: 410, max: 680 },
   middleMin: 460,
 };
 const KEY = "crush.columns";

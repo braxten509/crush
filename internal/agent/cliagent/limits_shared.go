@@ -10,10 +10,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/lock"
+	"github.com/fsnotify/fsnotify"
 	"github.com/google/uuid"
 )
 
@@ -339,6 +342,89 @@ func adoptSavedLimits(k limitKey) {
 	limitStore.Unlock()
 	slog.Debug("Usage reading taken from the saved file", "kind", k.kind, "account", k.account, "read_at", r.ReadAt, "models_at", r.ModelsAt)
 	limitsChanged(k)
+}
+
+// parseSavedLimitsKey turns a saved limits file path (<kind>[#<account>].last.json)
+// back into its limitKey. Unknown kinds and non-.last.json files return false.
+func parseSavedLimitsKey(path string) (limitKey, bool) {
+	base := filepath.Base(path)
+	stem, ok := strings.CutSuffix(base, ".last.json")
+	if !ok || stem == "" {
+		return limitKey{}, false
+	}
+	raw, err := url.PathUnescape(stem)
+	if err != nil || raw == "" {
+		return limitKey{}, false
+	}
+	kindStr, account, _ := strings.Cut(raw, "#")
+	kind := catwalk.Type(kindStr)
+	limitStore.Lock()
+	_, known := limitFetchers[kind]
+	limitStore.Unlock()
+	if !known {
+		return limitKey{}, false
+	}
+	return limitKey{kind: kind, account: account}, true
+}
+
+// WatchSharedLimits watches the shared limits folder so readings written by
+// other Crush engines, terminal sessions, or helpers are adopted immediately
+// without waiting for a poll or chat switch. Call the returned function to stop.
+func WatchSharedLimits() func() {
+	dir := sharedLimitsDir()
+	if dir == "" {
+		return func() {}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return func() {}
+	}
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		slog.Debug("Shared limits watcher failed to start", "error", err)
+		return func() {}
+	}
+	if err := w.Add(dir); err != nil {
+		_ = w.Close()
+		slog.Debug("Shared limits watcher failed to watch directory", "dir", dir, "error", err)
+		return func() {}
+	}
+	done := make(chan struct{})
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			_ = w.Close()
+			<-done
+		})
+	}
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case ev, ok := <-w.Events:
+				if !ok {
+					return
+				}
+				if !ev.Has(fsnotify.Create) && !ev.Has(fsnotify.Write) && !ev.Has(fsnotify.Rename) {
+					continue
+				}
+				k, ok := parseSavedLimitsKey(ev.Name)
+				if !ok {
+					continue
+				}
+				r, loaded := loadSharedLimits(ev.Name)
+				if !loaded || r.Owner == sharedLimitsOwner {
+					continue
+				}
+				adoptSavedLimits(k)
+			case err, ok := <-w.Errors:
+				if !ok {
+					return
+				}
+				slog.Debug("Shared limits watcher error", "error", err)
+			}
+		}
+	}()
+	return stop
 }
 
 // waitSignInGap holds an ask for k until sharedLimitsGap has passed since

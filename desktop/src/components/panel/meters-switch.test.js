@@ -156,4 +156,40 @@ describe("the meters follow the shown chat's model after a change", () => {
     expect(meters.map((m) => m.id)).toEqual(["context", "limit_5h", "limit_weekly", "limit_weekly:Monthly"]);
     expect(new Set(meters.map((m) => m.id)).size).toBe(meters.length);
   });
+
+  it("Totals flips a reset window back to 100% without switching chats", async () => {
+    vi.useFakeTimers();
+    const svelte = await import("svelte");
+    let mounted;
+    try {
+      vi.setSystemTime(Date.parse("2026-10-22T10:00:00Z"));
+      const { accountMeters } = await import("../../lib/stores/accountmeters.svelte.js");
+      const { fallback } = await import("../../lib/fallback/store.svelte.js");
+      const AccountMeters = (await import("./AccountMeters.svelte")).default;
+
+      accountMeters.totalsOn = true;
+      accountMeters.on = false;
+      fallback.loaded = true;
+      fallback.accounts = [{ id: "", kind: "claude-code", name: "Main", signed_in: true }];
+      limits.applyLimits({
+        kind: "claude-code",
+        account: "",
+        state: "ready",
+        read_at: "2026-10-22T09:59:00Z",
+        windows: [{ name: "5h", used: 60, resets_at: "2026-10-22T10:00:20Z" }],
+      });
+
+      mounted = svelte.mount(AccountMeters, { target: document.body });
+      svelte.flushSync();
+      const totalRow = () => document.body.querySelector('[data-provider-total="claude-code"]');
+      expect(totalRow()?.textContent).toContain("40%");
+
+      vi.advanceTimersByTime(30_000);
+      svelte.flushSync();
+      expect(totalRow()?.textContent).toContain("100%");
+    } finally {
+      if (mounted) svelte.unmount(mounted);
+      vi.useRealTimers();
+    }
+  });
 });

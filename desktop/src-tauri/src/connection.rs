@@ -1366,6 +1366,13 @@ impl WindowConn {
                 let events: Vec<Event> = out.drain(..).filter_map(|line| batch::parse_sse_line(&line)).collect();
                 if me.is_shown(&dir) {
                     me.push_all(events);
+                } else {
+                    // Usage limits belong to the account, not the folder, so
+                    // warm non-shown folders forward them immediately too.
+                    let limits: Vec<Event> = events.into_iter().filter(|ev| ev.ty == "limits").collect();
+                    if !limits.is_empty() {
+                        me.push_all(limits);
+                    }
                 }
             }
             drop(stream);
@@ -2154,6 +2161,20 @@ pub fn push_folder(app: &crate::host::AppHandle, dir: &str, events: Vec<Event>, 
     let conns: Vec<Arc<WindowConn>> = app.state::<AppState>().windows.lock().unwrap().values().cloned().collect();
     for conn in conns {
         conn.push_side(dir, events.clone(), resync);
+    }
+}
+
+/// Account-wide usage limit updates from another folder's engine (watch.rs)
+/// for every window not currently showing `dir`.
+pub fn push_limits(app: &crate::host::AppHandle, dir: &str, events: Vec<Event>) {
+    if events.is_empty() {
+        return;
+    }
+    let conns: Vec<Arc<WindowConn>> = app.state::<AppState>().windows.lock().unwrap().values().cloned().collect();
+    for conn in conns {
+        if !conn.is_shown(dir) {
+            conn.push_all(events.clone());
+        }
     }
 }
 
@@ -3490,6 +3511,26 @@ esac"#,
         let opened = j.show("/tmp/proj");
         assert_eq!(opened.workspace["id"], "ws-1");
         assert!(j.deletes().is_empty(), "going back gives none up either");
+    }
+
+    #[test]
+    fn another_folders_limits_event_reaches_the_window() {
+        let j = joined("conn-extra-limits", TEST_TUNING);
+        j.folder("/tmp/other", "ws-other");
+        j.conn.take();
+        {
+            let extras = j.extras.lock().unwrap();
+            extras[0].fake.send(concat!(
+                "data: {\"type\":\"message\",\"payload\":{\"type\":\"created\",\"payload\":{\"id\":\"m-other\",\"session_id\":\"s-other\"}}}\n\n",
+                "data: {\"type\":\"limits\",\"payload\":{\"type\":\"updated\",\"payload\":{\"kind\":\"agy-cli\",\"account\":\"agy-2\",\"state\":\"ready\",\"read_at\":\"2026-12-06T00:00:00Z\"}}}\n\n",
+            ));
+        }
+        assert!(wait_pushed(&j.conn, 1), "the background folder's limits event arrived");
+        let taken = j.conn.take();
+        assert_eq!(taken.len(), 1, "only the account-wide limits event reached the main batch");
+        assert_eq!(taken[0]["type"], "limits");
+        assert_eq!(taken[0]["payload"]["kind"], "agy-cli");
+        assert_eq!(taken[0]["payload"]["account"], "agy-2");
     }
 
     #[test]

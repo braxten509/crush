@@ -176,3 +176,40 @@ func TestWorkingChatsOfTwoEnginesAskOnce(t *testing.T) {
 	require.InDelta(t, 50, limits[0].Used, 0.001)
 	require.InDelta(t, 70, limits[1].Used, 0.001)
 }
+
+// A reading saved by another Crush engine or terminal updates this engine's
+// store and fires the limits hook immediately, without waiting for a poll.
+func TestWatchSharedLimitsAdoptsOtherEnginesReading(t *testing.T) {
+	kind := catwalk.Type("watch-shared-limits-test")
+	defer SetLimitFetchersForTest(map[catwalk.Type]func(context.Context) ([]Limit, error){
+		kind: func(context.Context) ([]Limit, error) { return nil, errors.New("unused") },
+	})()
+	shareLimitsForTest(t, kind)
+
+	notified := make(chan limitKey, 4)
+	SetLimitsHook(func(k catwalk.Type, account string) {
+		notified <- limitKey{kind: k, account: account}
+	})
+	defer SetLimitsHook(nil)
+
+	stop := WatchSharedLimits()
+	defer stop()
+
+	target := limitKey{kind: kind, account: "acct-2"}
+	writeLimitsFile(savedLimitsPath(target), sharedLimits{
+		Owner:   "other-engine",
+		ReadAt:  time.Now(),
+		Limits:  []Limit{{Name: "5h", Used: 42}},
+		Refills: -1,
+	})
+
+	select {
+	case got := <-notified:
+		require.Equal(t, target, got)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for shared limits watcher to adopt reading")
+	}
+	got := AccountLimits(kind, "acct-2", "")
+	require.Len(t, got, 1)
+	require.InDelta(t, 42, got[0].Used, 0.001)
+}

@@ -21,7 +21,8 @@ import (
 // empty.
 var limitsHooked struct {
 	sync.Mutex
-	backends map[*Backend]struct{}
+	backends  map[*Backend]struct{}
+	stopWatch func()
 }
 
 // startLimits sends limits events from now on, and refreshes every AI
@@ -35,6 +36,7 @@ func (b *Backend) startLimits() {
 	limitsHooked.backends[b] = struct{}{}
 	if len(limitsHooked.backends) == 1 {
 		cliagent.SetLimitsHook(sendLimits)
+		limitsHooked.stopWatch = cliagent.WatchSharedLimits()
 	}
 	limitsHooked.Unlock()
 	if testing.Testing() && !cliagent.LimitFetchersReplaced() {
@@ -72,13 +74,20 @@ func (b *Backend) extraAccounts() []config.Account {
 // removeLimitsHook stops sending b's apps limits events.
 func removeLimitsHook(b *Backend) {
 	limitsHooked.Lock()
-	defer limitsHooked.Unlock()
 	if _, ok := limitsHooked.backends[b]; !ok {
+		limitsHooked.Unlock()
 		return
 	}
 	delete(limitsHooked.backends, b)
+	var stop func()
 	if len(limitsHooked.backends) == 0 {
 		cliagent.SetLimitsHook(nil)
+		stop = limitsHooked.stopWatch
+		limitsHooked.stopWatch = nil
+	}
+	limitsHooked.Unlock()
+	if stop != nil {
+		stop()
 	}
 }
 

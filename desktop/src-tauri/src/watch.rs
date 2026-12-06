@@ -216,18 +216,30 @@ fn listen(app: AppHandle, dir: PathBuf, socket: String, workspace: String) -> Li
         let folder = dir.to_string_lossy().into_owned();
         // What happened before the stream started is read again.
         crate::connection::push_folder(&app, &folder, Vec::new(), true);
+        // Pull any usage readings this engine already holds so windows on
+        // other folders see them immediately without switching chats.
+        if crate::connection::heard_elsewhere(&app, &folder) {
+            if let Ok(reply) = http.call("GET", "/v1/limits", None, Some(CALL_LIMIT)).await {
+                if (200..300).contains(&reply.status) {
+                    crate::connection::push_limits(&app, &folder, limits_events_from_snapshot(&reply.body));
+                }
+            }
+        }
         let mut lines = crate::sse::LineSplitter::new();
         let mut out = Vec::new();
         while let Some(Ok(chunk)) = stream.next_chunk().await {
             lines.push(&chunk, &mut out);
             let mut chat_events = Vec::new();
+            let mut limit_events = Vec::new();
             let mut changed: Vec<String> = Vec::new();
             for line in out.drain(..) {
                 if let Some(ev) = crate::batch::parse_sse_line(&line) {
                     if let Some(sid) = work_changed(&ev).filter(|sid| !changed.contains(sid)) {
                         changed.push(sid);
                     }
-                    if CHAT_EVENTS.contains(&ev.ty.as_str()) {
+                    if ev.ty == "limits" {
+                        limit_events.push(ev);
+                    } else if CHAT_EVENTS.contains(&ev.ty.as_str()) {
                         chat_events.push(ev);
                     }
                 }
@@ -242,6 +254,9 @@ fn listen(app: AppHandle, dir: PathBuf, socket: String, workspace: String) -> Li
             if !crate::connection::heard_elsewhere(&app, &folder) {
                 continue;
             }
+            if !limit_events.is_empty() {
+                crate::connection::push_limits(&app, &folder, limit_events);
+            }
             for sid in changed {
                 let path = format!("{base}/sessions/{}", encode(&sid));
                 if let Ok(reply) = http.call("GET", &path, None, Some(CALL_LIMIT)).await {
@@ -254,6 +269,23 @@ fn listen(app: AppHandle, dir: PathBuf, socket: String, workspace: String) -> Li
         }
     });
     Listener { task, open }
+}
+
+/// Turns a `GET /v1/limits` snapshot (`{clis: [...]}`) into `limits` events.
+fn limits_events_from_snapshot(body: &Value) -> Vec<crate::batch::Event> {
+    body.get("clis")
+        .and_then(Value::as_array)
+        .map(|clis| {
+            clis.iter()
+                .cloned()
+                .map(|payload| crate::batch::Event {
+                    ty: "limits".to_string(),
+                    kind: crate::batch::Kind::Updated,
+                    payload,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The chat whose work or title may have changed: a new message, an agent

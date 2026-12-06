@@ -19,6 +19,24 @@
   import { ws } from "../../lib/stores/workspace.svelte.js";
   import { agentNow } from "./panel.svelte.js";
 
+  // Keep reset times live so Totals and Accounts flip back to 100% when a
+  // window resets, without waiting for a chat switch.
+  let now = $state(Date.now());
+  $effect(() => {
+    const refresh = () => {
+      now = Date.now();
+    };
+    const timer = setInterval(refresh, 30_000);
+    const onVisible = () => {
+      if (document.visibilityState !== "hidden") refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  });
+
   // The shown chat's agent: a sub-agent's chat marks its own account.
   const inUse = $derived({ kind: limitKind(agentNow(), ws.providers) ?? "", account: agentNow()?.model_cfg?.account ?? "" });
   // Its sign-in is read every minute (accountmeters.svelte.js).
@@ -33,6 +51,7 @@
           stopRules: fallback.stopRules,
           providers: ws.providers,
           cliSignedIn: cliState.loaded ? cliState.providers : null,
+          now,
         })
       : [],
   );
@@ -45,6 +64,7 @@
           inUse,
           cliSignedIn: cliState.loaded ? cliState.providers : null,
           providers: modelData.cfg?.providers ?? null,
+          now,
         })
       : [],
   );

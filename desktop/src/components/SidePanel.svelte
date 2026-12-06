@@ -77,7 +77,7 @@
 
   <Meters />
 
-  <Rule marks="both" class="under-usage" />
+  <Rule class="under-usage" />
 
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
@@ -100,9 +100,11 @@
   /* Vertical positions follow the approved picture at 12/12 (column top = 0). */
   /* Coming and going, the panel slides from and to the right (App.svelte). */
   .panel {
+    --usage-edge-offset: calc(-6 * var(--px));
     position: relative;
     display: flex;
     flex-direction: column;
+    container-type: inline-size;
     min-width: 0;
     min-height: 0;
     overflow: hidden;
@@ -115,7 +117,7 @@
   }
 
   .panel :global(.rule.under-usage) {
-    margin: calc(22 * var(--px)) calc(-19 * var(--px)) 0 calc(-26 * var(--px));
+    margin: calc(22 * var(--px)) 0 0 var(--usage-edge-offset);
   }
 
   /* The last meter row already contains its own bottom spacing. */

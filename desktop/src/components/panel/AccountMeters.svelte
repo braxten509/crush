@@ -126,13 +126,17 @@
 <style>
   .accounts {
     margin-bottom: calc(22 * var(--px));
+    padding-inline-end: calc(6 * var(--px) + 1px);
   }
-  /* Framed provider-totals box: bleeds symmetrically into the panel gutters so
-     every name, column heading, bar, and percent lines up exactly with the
-     Accounts list below. */
+  /* Share the divider's edges even when the scroll body has a scrollbar.
+     Compensate for that width inside the frame to align the usage columns. */
   .totals-box {
-    margin: 0 calc(-10 * var(--px) - 1px);
-    padding: calc(10 * var(--px)) calc(10 * var(--px)) calc(11 * var(--px));
+    box-sizing: border-box;
+    inline-size: calc(100cqw - var(--usage-edge-offset));
+    margin-inline-start: var(--usage-edge-offset);
+    padding-block: calc(10 * var(--px)) calc(11 * var(--px));
+    padding-inline-start: calc(-1px - var(--usage-edge-offset));
+    padding-inline-end: calc(6 * var(--px) + 100cqw - 100%);
     background: var(--band);
     border: 1px solid var(--rule-faint);
   }

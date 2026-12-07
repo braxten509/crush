@@ -45,10 +45,11 @@ type turn struct {
 	// ctx is the caller's context carrying the session ID. genCtx is the
 	// run context the model streams under, canceled by cancel; ac is the
 	// active-request entry that lets Cancel reach it.
-	ctx    context.Context
-	genCtx context.Context
-	cancel context.CancelFunc
-	ac     *activeCancel
+	ctx         context.Context
+	genCtx      context.Context
+	cancel      context.CancelFunc
+	ac          *activeCancel
+	stopRuleErr func() error
 
 	// chatModel is the model snapshot the whole turn runs on.
 	chatModel        Model
@@ -318,7 +319,7 @@ func (t *turn) interruptOnToolCall() bool {
 		t.toolCallMu.Unlock()
 		return true
 	}
-	if t.genCtx != nil && t.genCtx.Err() != nil {
+	if (t.genCtx != nil && t.genCtx.Err() != nil) || (t.stopRuleErr != nil && t.stopRuleErr() != nil) {
 		t.toolCallMu.Unlock()
 		return false
 	}
@@ -357,7 +358,7 @@ func (t *turn) interruptOnToolCall() bool {
 		t.toolCallMu.Unlock()
 		return true
 	}
-	if t.genCtx != nil && t.genCtx.Err() != nil {
+	if (t.genCtx != nil && t.genCtx.Err() != nil) || (t.stopRuleErr != nil && t.stopRuleErr() != nil) {
 		t.toolCallMu.Unlock()
 		return false
 	}
@@ -598,15 +599,22 @@ func (t *turn) run() (*fantasy.AgentResult, error) {
 	msgs = nil
 	handoff.history = nil
 	history = nil
-	t.fileReview = a.startFileReview(t.genCtx, t.call.SessionID, t.chatModel)
+	stopCtx, stopWatch, stopRuleErr := watchAccountStopRule(t.genCtx, a.cfg, t.chatModel.ModelCfg, nil)
+	t.stopRuleErr = stopRuleErr
+	defer stopWatch()
+	t.fileReview = a.startFileReview(stopCtx, t.call.SessionID, t.chatModel)
 	defer t.fileReview.finish(t.ctx)
-	result, err := stream(t.genCtx, streamCall)
+	result, err := stream(stopCtx, streamCall)
+	stopWatch()
 	t.syncSessionBranch()
 
 	a.eventPromptResponded(t.call.SessionID, t.chatModel, time.Since(startTime).Truncate(time.Second))
 
 	if t.wasInterruptedForProgress() && err == nil {
 		err = context.Canceled
+	}
+	if blockErr := stopRuleErr(); blockErr != nil && !t.wasInterruptedForProgress() {
+		err = blockErr
 	}
 	t.settle(err)
 	if err != nil {

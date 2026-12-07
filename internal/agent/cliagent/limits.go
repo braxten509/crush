@@ -98,6 +98,10 @@ var limitStore struct {
 	modelsAt map[limitKey]time.Time
 	// hook is told about every new reading and every failed refresh.
 	hook func(kind catwalk.Type, account string)
+	// subs holds active subscriptions notified alongside hook after each
+	// new reading and each failed refresh.
+	nextSub uint64
+	subs    map[uint64]func(kind catwalk.Type, account string)
 	// replaced is set while a test's fetchers stand in for the real ones.
 	replaced bool
 }
@@ -170,14 +174,46 @@ func SetLimitsHook(fn func(kind catwalk.Type, account string)) {
 	limitStore.hook = fn
 }
 
-// limitsChanged tells the hook, if one is installed, that an account
+// SubscribeLimits registers fn to be called after each new reading and each
+// failed refresh, with no lock held. The returned function removes the
+// subscription and is safe to call more than once.
+func SubscribeLimits(fn func(kind catwalk.Type, account string)) func() {
+	if fn == nil {
+		return func() {}
+	}
+	limitStore.Lock()
+	limitStore.nextSub++
+	id := limitStore.nextSub
+	if limitStore.subs == nil {
+		limitStore.subs = map[uint64]func(kind catwalk.Type, account string){}
+	}
+	limitStore.subs[id] = fn
+	limitStore.Unlock()
+	return func() {
+		limitStore.Lock()
+		delete(limitStore.subs, id)
+		limitStore.Unlock()
+	}
+}
+
+// limitsChanged tells the hook and any active subscribers that an account
 // changed. Callers hold no store lock.
 func limitsChanged(k limitKey) {
 	limitStore.Lock()
 	fn := limitStore.hook
+	var subs []func(kind catwalk.Type, account string)
+	if len(limitStore.subs) > 0 {
+		subs = make([]func(kind catwalk.Type, account string), 0, len(limitStore.subs))
+		for _, sub := range limitStore.subs {
+			subs = append(subs, sub)
+		}
+	}
 	limitStore.Unlock()
 	if fn != nil {
 		fn(k.kind, k.account)
+	}
+	for _, sub := range subs {
+		sub(k.kind, k.account)
 	}
 }
 
@@ -953,11 +989,16 @@ var claudeWindows = []struct{ key, name string }{
 }
 
 // claudeRateLimit reads the rate_limit_event Claude Code emits each turn.
-// Its utilization is a fraction; resetsAt is Unix seconds.
+// Its utilization is a fraction; resetsAt is Unix seconds. Newer Claude Code
+// releases may omit unifiedWindows and report a single window at the top
+// level via rateLimitType, utilization, and resetsAt.
 func claudeRateLimit(raw json.RawMessage) []Limit {
 	var ev struct {
 		Info struct {
-			Windows map[string]*struct {
+			RateLimitType string   `json:"rateLimitType"`
+			Utilization   *float64 `json:"utilization"`
+			ResetsAt      int64    `json:"resetsAt"`
+			Windows       map[string]*struct {
 				Utilization float64 `json:"utilization"`
 				ResetsAt    int64   `json:"resetsAt"`
 			} `json:"unifiedWindows"`
@@ -970,6 +1011,17 @@ func claudeRateLimit(raw json.RawMessage) []Limit {
 	for _, w := range claudeWindows {
 		if v := ev.Info.Windows[w.key]; v != nil {
 			limits = append(limits, Limit{Name: w.name, Used: v.Utilization * 100, ResetsAt: unixTime(v.ResetsAt)})
+		}
+	}
+	if ev.Info.RateLimitType != "" && ev.Info.Utilization != nil {
+		for _, w := range claudeWindows {
+			if w.key != ev.Info.RateLimitType {
+				continue
+			}
+			if !slices.ContainsFunc(limits, func(l Limit) bool { return l.Name == w.name }) {
+				limits = append(limits, Limit{Name: w.name, Used: *ev.Info.Utilization * 100, ResetsAt: unixTime(ev.Info.ResetsAt)})
+			}
+			break
 		}
 	}
 	return limits
@@ -1121,21 +1173,36 @@ func claudeModelLimits(raw json.RawMessage) []Limit {
 	return limits
 }
 
-// withModelLimits adds the stored per-model limits a turn's own update
-// does not carry (they come from the usage address only), so a turn never
-// takes a model's meter away.
-func withModelLimits(k limitKey, limits []Limit) []Limit {
+// mergeTurnLimits merges a turn's partial limit update into the stored
+// readings for k so single-window rate_limit_event payloads do not drop
+// other account windows or per-model limits. Full usage refreshes still
+// replace the stored slice directly.
+func mergeTurnLimits(k limitKey, limits []Limit) []Limit {
 	if len(limits) == 0 {
 		return nil
 	}
 	limitStore.Lock()
 	defer limitStore.Unlock()
-	for _, old := range limitStore.byKind[k] {
-		if old.Model != "" && !slices.ContainsFunc(limits, func(l Limit) bool { return l.Name == old.Name }) {
-			limits = append(limits, old)
+	prev := limitStore.byKind[k]
+	if len(prev) == 0 {
+		return limits
+	}
+	out := make([]Limit, 0, len(prev)+len(limits))
+	used := make([]bool, len(limits))
+	for _, old := range prev {
+		if i := slices.IndexFunc(limits, func(l Limit) bool { return l.Name == old.Name }); i >= 0 {
+			out = append(out, limits[i])
+			used[i] = true
+			continue
+		}
+		out = append(out, old)
+	}
+	for i, l := range limits {
+		if !used[i] {
+			out = append(out, l)
 		}
 	}
-	return limits
+	return out
 }
 
 // codexSnapshot is Codex's RateLimitSnapshot.

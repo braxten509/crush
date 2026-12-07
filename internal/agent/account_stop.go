@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -159,4 +160,73 @@ func (c *coordinator) checkAccountStopRule(ctx context.Context, kind catwalk.Typ
 		return false, nil, ""
 	}
 	return true, fmt.Errorf("%w: %s stopped because %s", ErrAccountBlocked, label, reason), ""
+}
+
+// watchAccountStopRule derives a context canceled with ErrAccountBlocked as
+// soon as cached or live usage readings for model's account hit its
+// configured stop rule. It re-reads live config on every update and checks
+// cached limits once on attach so readings written just before stream start
+// are not missed.
+func watchAccountStopRule(ctx context.Context, cfgStore *config.ConfigStore, model config.SelectedModel, nowFn func() time.Time) (context.Context, func(), func() error) {
+	noop := func() {}
+	noErr := func() error { return nil }
+	if cfgStore == nil || model.Provider == "" {
+		return ctx, noop, noErr
+	}
+	cfg := cfgStore.Config()
+	if cfg == nil {
+		return ctx, noop, noErr
+	}
+	kind := fallbackKind(cfg, model.Provider)
+	if kind == "" {
+		return ctx, noop, noErr
+	}
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	watchCtx, cancelCause := context.WithCancelCause(ctx)
+	check := func() {
+		if watchCtx.Err() != nil {
+			return
+		}
+		curCfg := cfgStore.Config()
+		if curCfg == nil {
+			return
+		}
+		rule, ok := curCfg.AccountStopRule(kind, model.Account)
+		if !ok {
+			return
+		}
+		limits := cliagent.AccountLimits(kind, model.Account, model.Model)
+		if len(limits) == 0 {
+			return
+		}
+		blocked, reason, _ := evaluateAccountStopRule(rule, limits, nowFn())
+		if !blocked {
+			return
+		}
+		label := accounts.Label(curCfg, kind, model.Account)
+		cancelCause(fmt.Errorf("%w: %s stopped because %s", ErrAccountBlocked, label, reason))
+	}
+	unsub := cliagent.SubscribeLimits(func(updatedKind catwalk.Type, updatedAccount string) {
+		if updatedKind != kind || updatedAccount != model.Account {
+			return
+		}
+		check()
+	})
+	check()
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			unsub()
+			cancelCause(nil)
+		})
+	}
+	stopErr := func() error {
+		if cause := context.Cause(watchCtx); errors.Is(cause, ErrAccountBlocked) {
+			return cause
+		}
+		return nil
+	}
+	return watchCtx, stop, stopErr
 }

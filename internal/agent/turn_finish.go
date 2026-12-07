@@ -208,6 +208,8 @@ func classifyRunError(err error, model Model) (message.FinishReason, string, str
 	var requestTimedOutErr *providers.RequestTimeoutError
 	const defaultTitle = "Provider Error"
 	switch {
+	case errors.Is(err, ErrAccountBlocked):
+		return message.FinishReasonError, "Account stop rule", strings.TrimPrefix(err.Error(), ErrAccountBlocked.Error()+": ")
 	case errors.Is(err, context.Canceled):
 		return message.FinishReasonCanceled, "User canceled request", ""
 	case errors.As(err, &requestTimedOutErr):

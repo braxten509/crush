@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -60,7 +61,15 @@ func (h *taskHub) subAgentFallback(ctx context.Context, t *Task, start, cur conf
 	cfg := c.cfg.Config()
 	from := fallback.Account{Kind: c.providerKind(cur.Provider), ID: cur.Account}
 	c.markOut(from, cur.Model, err, c.fallback.clock())
+	stopped := errors.Is(err, ErrAccountBlocked)
 	noRefill := map[fallback.Account]bool{}
+	if stopped {
+		noRefill[from] = true
+	}
+	why := "ran out"
+	if stopped {
+		why = "hit its stop rule"
+	}
 	for ctx.Err() == nil {
 		act := c.decide(ctx, order, nil, noRefill)
 		if ctx.Err() != nil {
@@ -70,7 +79,7 @@ func (h *taskHub) subAgentFallback(ctx context.Context, t *Task, start, cur conf
 		case fallback.Switch:
 			b := order.Blocks[act.Block]
 			to := fallback.BlockAccount(b, c.providerKind)
-			return h.subAgentOn(ctx, t, b, fmt.Sprintf("Switched to %s · %s: %s ran out.", accounts.Label(cfg, to.Kind, to.ID), c.modelName(b.Provider, b.Model), accounts.Label(cfg, from.Kind, from.ID)))
+			return h.subAgentOn(ctx, t, b, fmt.Sprintf("Switched to %s · %s: %s %s.", accounts.Label(cfg, to.Kind, to.ID), c.modelName(b.Provider, b.Model), accounts.Label(cfg, from.Kind, from.ID), why))
 		case fallback.Refill:
 			outcome, rerr := cliagent.ConsumeRefill(ctx, act.Account.ID)
 			if rerr != nil || (outcome != "reset" && outcome != "alreadyRedeemed") {
@@ -87,7 +96,7 @@ func (h *taskHub) subAgentFallback(ctx context.Context, t *Task, start, cur conf
 		case fallback.Wait:
 			b := order.Blocks[act.Block]
 			to := fallback.BlockAccount(b, c.providerKind)
-			c.fallbackNotice(ctx, t.ChildID, fmt.Sprintf("%s ran out. Waiting for %s to refill at %s.", accounts.Label(cfg, from.Kind, from.ID), accounts.Label(cfg, to.Kind, to.ID), act.Until.Local().Format("3:04 PM")))
+			c.fallbackNotice(ctx, t.ChildID, fmt.Sprintf("%s %s. Waiting for %s to refill at %s.", accounts.Label(cfg, from.Kind, from.ID), why, accounts.Label(cfg, to.Kind, to.ID), act.Until.Local().Format("3:04 PM")))
 			timer := time.NewTimer(act.Until.Add(limitRetryDelay).Sub(c.fallback.clock()))
 			select {
 			case <-ctx.Done():

@@ -90,7 +90,10 @@ func (r *claudeRun) handleLine(line claudeLine, raw []byte) (done bool, err erro
 		err = r.handleSystem(line)
 	case "rate_limit_event":
 		key := limitKey{config.TypeClaudeCode, r.m.Account}
-		setLimits(key, withModelLimits(key, claudeRateLimit(raw)), -1)
+		setLimits(key, mergeTurnLimits(key, claudeRateLimit(raw)), -1)
+		if r.ctx.Err() != nil {
+			return true, r.ctx.Err()
+		}
 		refreshUsageDuringTurn(r.ctx, key)
 	case "stream_event":
 		err = r.handleStreamEvent(line)

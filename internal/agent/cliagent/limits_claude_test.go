@@ -107,7 +107,7 @@ func TestClaudeModelLimitShowsOnItsModelAndOutlastsATurn(t *testing.T) {
 	require.Equal(t, []string{"5h 12", "Weekly 39"}, names("opus"))
 
 	turn := claudeRateLimit([]byte(`{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.2,"resetsAt":4102444800},"seven_day":{"utilization":0.4,"resetsAt":4102444800}}}}`))
-	setLimits(key, withModelLimits(key, turn), -1)
+	setLimits(key, mergeTurnLimits(key, turn), -1)
 	require.Equal(t, []string{"5h 20", "Weekly 40", "Weekly Fable 43"}, names("fable"))
 }
 

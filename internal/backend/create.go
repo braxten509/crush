@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/config"
@@ -211,7 +212,18 @@ func (b *Backend) newWorkspace(args proto.Workspace, key string) (*Workspace, er
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
 	}
-	db.PruneIdleReviewsInBackground(b.ctx, conn)
+	// Defer idle review pruning so startup queries and the first chat open
+	// never queue behind a background delete on the single SQLite connection.
+	go func() {
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-b.ctx.Done():
+			return
+		case <-timer.C:
+			db.PruneIdleReviewsInBackground(b.ctx, conn)
+		}
+	}()
 
 	// Discover skills once per workspace, before app.New. The backend
 	// hosts multiple workspaces concurrently, so the manager is

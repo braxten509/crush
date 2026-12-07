@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/db"
@@ -153,17 +154,53 @@ func (c Catalog) List(ctx context.Context, selected string) ([]session.Session, 
 	return result, nil
 }
 
+var (
+	discardMu       sync.Mutex
+	lastDiscardByDB = map[string]time.Time{}
+)
+
+const discardCooldown = time.Minute
+
+func shouldDiscard(data string) bool {
+	discardMu.Lock()
+	defer discardMu.Unlock()
+	now := time.Now()
+	if last, ok := lastDiscardByDB[data]; ok && now.Sub(last) < discardCooldown {
+		return false
+	}
+	lastDiscardByDB[data] = now
+	return true
+}
+
 func catalogProject(ctx context.Context, directory, data, selected string, shown []string, discard bool) ([]session.Session, error) {
+	if !discard {
+		if entries, err := queryCatalogReadOnly(ctx, directory, data); err == nil {
+			return entries, nil
+		}
+	}
 	conn, err := db.Connect(ctx, data)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Release(data)
-	if discard {
+	if discard && shouldDiscard(data) {
 		if err := discardEmptyBefore(ctx, conn, time.Now().Add(-5*time.Minute).Unix(), selected, shown...); err != nil {
 			slog.Warn("Could not discard abandoned empty chats", "directory", directory, "error", err)
 		}
 	}
+	return queryCatalog(ctx, conn, directory, data)
+}
+
+func queryCatalogReadOnly(ctx context.Context, directory, data string) ([]session.Session, error) {
+	conn, err := db.ConnectReadOnly(ctx, filepath.Join(data, "crush.db"))
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return queryCatalog(ctx, conn, directory, data)
+}
+
+func queryCatalog(ctx context.Context, conn *sql.DB, directory, data string) ([]session.Session, error) {
 	// A locked chat has no messages here (they are in the vault) and is
 	// listed all the same, with its lock (owner, 2026-11-03).
 	// BranchOf: the chat a branch was made from (its origin link).

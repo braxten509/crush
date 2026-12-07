@@ -179,33 +179,77 @@ func tinfoilCachePath() string {
 	return filepath.Join(GlobalCacheDir(), "tinfoil-models.json")
 }
 
-// tinfoilModels reads Tinfoil's model list, saving it for the next load;
-// when Tinfoil can't be reached it uses the last list saved.
+const tinfoilCacheTTL = 15 * time.Minute
+
+var tinfoilRefreshMu sync.Mutex
+var tinfoilRefreshing bool
+
+// tinfoilModels returns the cached Tinfoil model list immediately when one
+// exists on disk, refreshing it in the background once the cache ages past
+// tinfoilCacheTTL. On a first run with no cache, it fetches inline.
 func tinfoilModels(ctx context.Context) []catwalk.Model {
-	body, err := fetchTinfoilModels(ctx)
-	if err == nil {
-		models, err := LoadTinfoilModels(body)
-		if err == nil {
-			path := tinfoilCachePath()
-			if mkErr := os.MkdirAll(filepath.Dir(path), 0o755); mkErr == nil {
-				_ = os.WriteFile(path, body, 0o644)
+	path := tinfoilCachePath()
+	if saved, err := os.ReadFile(path); err == nil {
+		if models, parseErr := LoadTinfoilModels(saved); parseErr == nil && len(models) > 0 {
+			if fi, statErr := os.Stat(path); statErr != nil || time.Since(fi.ModTime()) >= tinfoilCacheTTL {
+				refreshTinfoilModelsAsync(path)
 			}
 			return models
 		}
 	}
-	slog.Warn("Tinfoil's model list could not be read; using the saved one", "error", err)
-	saved, readErr := os.ReadFile(tinfoilCachePath())
-	if readErr != nil {
+	body, err := fetchTinfoilModels(ctx)
+	if err != nil {
+		slog.Warn("Tinfoil's model list could not be read", "error", err)
 		return nil
 	}
-	models, _ := LoadTinfoilModels(saved)
+	models, err := LoadTinfoilModels(body)
+	if err != nil {
+		slog.Warn("Tinfoil's model list could not be parsed", "error", err)
+		return nil
+	}
+	if mkErr := os.MkdirAll(filepath.Dir(path), 0o755); mkErr == nil {
+		_ = os.WriteFile(path, body, 0o644)
+	}
 	return models
 }
 
+func refreshTinfoilModelsAsync(path string) {
+	tinfoilRefreshMu.Lock()
+	if tinfoilRefreshing {
+		tinfoilRefreshMu.Unlock()
+		return
+	}
+	tinfoilRefreshing = true
+	url := tinfoilModelsURL
+	tinfoilRefreshMu.Unlock()
+
+	go func() {
+		defer func() {
+			tinfoilRefreshMu.Lock()
+			tinfoilRefreshing = false
+			tinfoilRefreshMu.Unlock()
+		}()
+		body, err := fetchTinfoilModelsURL(context.Background(), url)
+		if err != nil {
+			return
+		}
+		if _, err := LoadTinfoilModels(body); err != nil {
+			return
+		}
+		if mkErr := os.MkdirAll(filepath.Dir(path), 0o755); mkErr == nil {
+			_ = os.WriteFile(path, body, 0o644)
+		}
+	}()
+}
+
 func fetchTinfoilModels(ctx context.Context) ([]byte, error) {
+	return fetchTinfoilModelsURL(ctx, tinfoilModelsURL)
+}
+
+func fetchTinfoilModelsURL(ctx context.Context, targetURL string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tinfoilModelsURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, err
 	}

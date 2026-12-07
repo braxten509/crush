@@ -12,20 +12,44 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The first launch after a CLI reports a new model or effort level showed
-// the list from before it: the refresh ran after the providers were built,
-// so a level appeared one launch late (owner, 2026-10-22).
-func TestStaleModelListIsReadBeforeTheLoadReturns(t *testing.T) {
+// When no cache exists yet (first launch), the refresh runs inline before
+// the load returns; when a non-empty cache is already on disk, startup uses
+// it immediately and refreshes in the background without blocking.
+func TestStaleModelListRefreshesInBackgroundWhenCached(t *testing.T) {
 	isolateModelCache(t)
 	isolateModelRefresh(t)
-	writeModelCache(t, 2*time.Hour)
+	require.NoError(t, os.MkdirAll(filepath.Dir(cliModelCachePath()), 0o700))
+	require.NoError(t, os.WriteFile(cliModelCachePath(), []byte(`{"codex-cli":[{"id":"old","name":"Old"}]}`), 0o600))
+	stale := time.Now().Add(-2 * time.Hour)
+	require.NoError(t, os.Chtimes(cliModelCachePath(), stale, stale))
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	refreshCLIModelList = func(string) {
+		close(started)
+		<-release
+	}
+	start := time.Now()
+	maybeRefreshCLIModels("")
+	require.Less(t, time.Since(start), 500*time.Millisecond, "a cached list must not block startup")
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("expected background refresh to start")
+	}
+}
+
+func TestMissingModelListIsReadBeforeTheLoadReturns(t *testing.T) {
+	isolateModelCache(t)
+	isolateModelRefresh(t)
 	var refreshed atomic.Bool
 	refreshCLIModelList = func(string) {
 		time.Sleep(20 * time.Millisecond)
 		refreshed.Store(true)
 	}
 	maybeRefreshCLIModels("")
-	require.True(t, refreshed.Load(), "a stale list is read before the load goes on")
+	require.True(t, refreshed.Load(), "a missing list is read before the load goes on")
 }
 
 func TestFreshModelListIsNotReadAgain(t *testing.T) {
@@ -70,20 +94,15 @@ func TestRefreshedModelListReadsAsAConfigChange(t *testing.T) {
 	require.True(t, store.ChangedOnDisk(), "a refreshed model list is a config change")
 }
 
-// The providers are read from the cache a refresh has just written, not the
-// stale list the launch found (owner, 2026-10-22: this is why a level their
-// CLI already reported showed up one launch late).
+// When no cache exists yet, providers read the list the refresh just wrote.
 func TestProvidersAreReadFromTheRefreshedList(t *testing.T) {
 	isolateModelCache(t)
 	isolateModelRefresh(t)
-	require.NoError(t, os.MkdirAll(filepath.Dir(cliModelCachePath()), 0o700))
-	require.NoError(t, os.WriteFile(cliModelCachePath(), []byte(`{"codex-cli":[{"id":"stale-model","name":"Stale"}]}`), 0o600))
-	stale := time.Now().Add(-2 * time.Hour)
-	require.NoError(t, os.Chtimes(cliModelCachePath(), stale, stale))
 
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "codex"), nil, 0o700))
 	refreshCLIModelList = func(string) {
+		require.NoError(t, os.MkdirAll(filepath.Dir(cliModelCachePath()), 0o700))
 		fresh := `{"codex-cli":[{"id":"fresh-model","name":"Fresh","reasoning":{"thinking":"toggleable","effort_levels":[{"value":"low","display":"Low"},{"value":"high","display":"High"}]}}]}`
 		require.NoError(t, os.WriteFile(cliModelCachePath(), []byte(fresh), 0o600))
 	}

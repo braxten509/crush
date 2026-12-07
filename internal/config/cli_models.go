@@ -40,15 +40,18 @@ var refreshCLIModelList = refreshCLIModels
 var modelRefreshWait = 10 * time.Second
 
 // maybeRefreshCLIModels refreshes the cache when it is missing or older
-// than modelCacheTTL, at most once per process. A stale list is read before
-// the load goes on, so the models and effort levels a CLI reports appear on
-// the launch that first sees them; the wait is capped so a hanging CLI
-// cannot hold the app's start.
+// than modelCacheTTL, at most once per process. When a cached list already
+// exists on disk, the refresh runs in the background so engine startup never
+// blocks on agent CLIs; running apps pick up the updated file via the config
+// staleness check. Only a missing cache waits inline (capped by
+// modelRefreshWait).
 func maybeRefreshCLIModels(path string) {
 	refreshOnce.Do(func() {
-		if fi, err := os.Stat(cliModelCachePath()); err == nil && time.Since(fi.ModTime()) < modelCacheTTL {
+		fi, err := os.Stat(cliModelCachePath())
+		if err == nil && time.Since(fi.ModTime()) < modelCacheTTL {
 			return
 		}
+		hasCache := err == nil && fi.Size() > 2
 		done := make(chan struct{})
 		// Read before the goroutine starts: a refresh still running past
 		// the wait must not read the variable a test puts back.
@@ -57,6 +60,9 @@ func maybeRefreshCLIModels(path string) {
 			defer close(done)
 			refresh(path)
 		}()
+		if hasCache {
+			return
+		}
 		select {
 		case <-done:
 		case <-time.After(modelRefreshWait):

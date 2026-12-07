@@ -142,3 +142,28 @@ func TestCatalogFoldersListsRecentProjectsWithoutDiscardingTheirDrafts(t *testin
 	require.ElementsMatch(t, []string{"there", "here"}, ids)
 	require.True(t, catalogExists(t, b, "their-draft"))
 }
+
+func TestCatalogQueryUsesSessionRoleIndex(t *testing.T) {
+	t.Setenv("CRUSH_GLOBAL_DATA", filepath.Join(t.TempDir(), "data"))
+	_, conn := catalogFixture(t)
+	rows, err := conn.QueryContext(t.Context(), `EXPLAIN QUERY PLAN SELECT s.id
+ FROM sessions s WHERE s.parent_session_id IS NULL
+ AND (s.lock_state != '' OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id=s.id AND m.role='user'))`)
+	require.NoError(t, err)
+	defer rows.Close()
+	var details []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &notused, &detail))
+		details = append(details, detail)
+	}
+	require.NoError(t, rows.Err())
+	found := false
+	for _, d := range details {
+		if d == "SEARCH m USING COVERING INDEX idx_messages_session_role_finished (session_id=? AND role=?)" {
+			found = true
+		}
+	}
+	require.True(t, found, "expected covering index lookup, got plan: %v", details)
+}

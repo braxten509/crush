@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/csync"
@@ -89,6 +91,36 @@ func TestTinfoilProvidersLoad(t *testing.T) {
 	check(load())
 	server.Close()
 	check(load())
+}
+
+// A cached Tinfoil list returns right away instead of blocking startup on a
+// slow network endpoint.
+func TestTinfoilCachedLoadDoesNotBlockOnSlowServer(t *testing.T) {
+	body, err := os.ReadFile("testdata/tinfoil-models.json")
+	require.NoError(t, err)
+	block := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-block
+	}))
+	t.Cleanup(func() {
+		close(block)
+		server.Close()
+	})
+	cacheDir := t.TempDir()
+	t.Setenv("CRUSH_CACHE_DIR", cacheDir)
+	cacheFile := tinfoilCachePath()
+	require.NoError(t, os.MkdirAll(filepath.Dir(cacheFile), 0o755))
+	require.NoError(t, os.WriteFile(cacheFile, body, 0o644))
+	stale := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(cacheFile, stale, stale))
+
+	tinfoilModelsURL = server.URL + "/v1/models"
+	t.Cleanup(func() { tinfoilModelsURL = tinfoilDefaultModelsURL })
+
+	start := time.Now()
+	models := tinfoilModels(context.Background())
+	require.Len(t, models, 6)
+	require.Less(t, time.Since(start), 500*time.Millisecond)
 }
 
 func keysOf[V any](m map[string]V) []string {

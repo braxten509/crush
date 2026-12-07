@@ -417,8 +417,13 @@ func (s *providerSetup) discoverCustomModels(ctx context.Context) map[string]dis
 		}
 		if dynamic {
 			// The provider's own list is the model list, so it is read
-			// whenever a key can pay for the request.
+			// whenever a key can pay for the request. During normal cached
+			// startup, skip the blocking network probe when catalog models
+			// are already available so cold engine starts stay instant.
 			if !probeDynamicProviders || !pc.HasAPIKey(s.resolver) {
+				continue
+			}
+			if s.discoveryDir != "" && len(pc.Models) > 0 {
 				continue
 			}
 		} else if !needsModelDiscovery(pc) {

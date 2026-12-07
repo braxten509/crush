@@ -13,6 +13,7 @@
 //   modelInfo({...})                                              the details overlay's model block
 //   goFixed, footerTokenCount, shortDuration, formatReasoningEffort
 import { CLI_KINDS, providerKind } from "./compaction.js";
+import { CLAUDE } from "./fallback/blocks.js";
 
 export const FOOTER = {
   model: "model",
@@ -177,9 +178,13 @@ function tokenWords(session, limit) {
 // A limit window's words: "5h 14% left", and "resets 2h41m" (or "more in
 // 2h41m" for combined provider totals) when asked for and the reset is still
 // ahead (composer_footer.go:318-334).
+function windowPercent(window) {
+  return `${window.estimated ? "~" : ""}${goFixed(window.left, 0)}%`;
+}
+
 function windowWords(window, showResets) {
   const name = window.total ? `${windowName(window)} (total)` : windowName(window);
-  const text = `${name} ${goFixed(window.left, 0)}% left`;
+  const text = `${name} ${windowPercent(window)} left`;
   const prefix = window.total ? "more in" : "resets";
   const resets = showResets && window.resetsIn != null && window.resetsIn > 0 ? `${prefix} ${shortDuration(window.resetsIn)}` : "";
   return { text, resets };
@@ -301,7 +306,7 @@ export function meterModel({ items = DEFAULT_FOOTER_ITEMS, session = null, limit
       label: windowLabel(window),
       ...(window.total ? { labelNote: "(TOTAL)" } : {}),
       left: window.left,
-      text: `${goFixed(window.left, 0)}% left`,
+      text: `${windowPercent(window)} left`,
       // Under 20 % left (sidebar.go:136-139).
       warn: window.left < 20,
       level: meterLevel(window.left),
@@ -352,6 +357,69 @@ function goTime(value) {
   if (!m || m[1].startsWith("0001-01-01")) return null;
   const ms = Date.parse(m[1] + (m[3].toUpperCase() === "Z" ? "Z" : m[3]));
   return Number.isFinite(ms) ? ms + Math.floor(Number((m[2] ?? "").padEnd(9, "0")) / 1e6) : null;
+}
+
+const CLAUDE_SESSION_MS = 5 * 60 * 60_000;
+
+function accountWindow(reading, name) {
+  return reading?.windows?.find((window) => window.name === name && !window.model);
+}
+
+// Measure the weekly percentage points consumed per session point on this
+// account. Keep the baseline when only one meter has moved: rounded readings
+// and partial updates can make the meters advance on different polls.
+export function measureClaudeUsage(reading, previous) {
+  const at = goTime(reading.read_at);
+  const session = accountWindow(reading, "5h");
+  const week = accountWindow(reading, "Weekly");
+  const sessionReset = goTime(session?.resets_at);
+  const weekReset = goTime(week?.resets_at);
+  if (reading.error || at === null || sessionReset === null || sessionReset <= at || weekReset === null || weekReset <= at ||
+      !Number.isFinite(session?.used) || !Number.isFinite(week?.used)) return previous;
+
+  const current = { sessionReset, weekReset, sessionUsed: session.used, weekUsed: week.used };
+  const baseline = previous?.baseline;
+  const sameWeek = baseline?.weekReset === weekReset && current.weekUsed >= baseline.weekUsed;
+  const sample = sameWeek ? previous.sample : null;
+  if (!sameWeek || baseline.sessionReset !== sessionReset) return { baseline: current, sample };
+  if (current.sessionUsed < baseline.sessionUsed) return { baseline: current, sample: null };
+
+  const sessionChange = current.sessionUsed - baseline.sessionUsed;
+  const weekChange = current.weekUsed - baseline.weekUsed;
+  if (sessionChange <= 0 || weekChange <= 0) return previous;
+  // A reading capped at 100% can omit part of the usage since the baseline.
+  if (current.sessionUsed >= 100 || current.weekUsed >= 100) return { baseline: current, sample };
+  return { baseline: current, sample: { rate: weekChange / sessionChange, expires: at + CLAUDE_SESSION_MS } };
+}
+
+function windowRemaining(window, now) {
+  const reset = goTime(window.resets_at);
+  return {
+    left: reset !== null && now > reset ? 100 : Math.max(0, 100 - (Number(window.used) || 0)),
+    resetsIn: reset === null ? null : reset - now,
+  };
+}
+
+// Returns an override only when the account-wide weekly budget binds.
+export function claudeSessionAllowance(reading, now) {
+  if (reading?.kind !== CLAUDE) return null;
+  const sessionWindow = accountWindow(reading, "5h");
+  const weekWindow = accountWindow(reading, "Weekly");
+  if (!sessionWindow || !weekWindow) return null;
+  const session = windowRemaining(sessionWindow, now);
+  const week = windowRemaining(weekWindow, now);
+  if (week.left === 0) {
+    if (session.left > 0) return { left: 0, resetsIn: week.resetsIn };
+    const resetsIn = session.resetsIn !== null && week.resetsIn !== null
+      ? Math.max(session.resetsIn, week.resetsIn)
+      : null;
+    return { left: 0, resetsIn };
+  }
+
+  const { baseline, sample } = reading.claudeUsage ?? {};
+  if (!sample || now >= sample.expires || goTime(weekWindow.resets_at) !== baseline.weekReset || !(week.resetsIn > 0)) return null;
+  const left = week.left / sample.rate;
+  return left < session.left ? { left, resetsIn: week.resetsIn, estimated: true } : null;
 }
 
 // The windows of a kind's reading (limits.byKind[kind], CLILimits) that
@@ -444,6 +512,7 @@ export function limitWindows(reading, model, now = Date.now()) {
   if (!reading) return [];
   if (goTime(reading.read_at) === null) return null;
   const windows = usageWindows(reading.windows ?? [], model);
+  const allowance = claudeSessionAllowance(reading, now);
   const words = new Map(windows.map((w) => [w.model ?? "", nameWords(w.model)]));
   const covers = (wide, family) => words.get(wide).length < words.get(family).length && words.get(wide).every((word) => words.get(family).includes(word));
   // Two families that both apply and neither covers the other (rare) keep
@@ -460,12 +529,12 @@ export function limitWindows(reading, model, now = Date.now()) {
     .map((w, at) => ({ w, at, width: words.get(w.model ?? "").length }))
     .sort((a, b) => a.width - b.width || a.at - b.at)
     .map(({ w }) => {
-      const resets = goTime(w.resets_at);
-      const left = resets !== null && now > resets ? 100 : Math.max(0, 100 - (Number(w.used) || 0));
+      const remaining = windowRemaining(w, now);
       const name = String(w.name ?? "");
       const family = w.model ? shortName(w.model) : "";
       const span = w.model && name.endsWith(` ${w.model}`) ? name.slice(0, -String(w.model).length - 1) : name;
-      return { name, left, resetsIn: resets === null ? null : resets - now, ...(family ? { family } : {}), ...(span !== name ? { span } : {}) };
+      const part = allowance && name === "5h" && !w.model ? { ...allowance, rawLeft: remaining.left } : remaining;
+      return { name, ...part, ...(family ? { family } : {}), ...(span !== name ? { span } : {}) };
     });
 }
 
@@ -555,7 +624,7 @@ export function modelInfo({ agent = null, providers = [], session = null, limits
     usage,
     limits: limits.map((w) => ({
       name: w.name,
-      left: `${goFixed(w.left, 0)}%`,
+      left: windowPercent(w),
       warn: w.left < 20,
       level: meterLevel(w.left),
       resets: w.resetsIn != null && w.resetsIn > 0 ? `resets ${shortDuration(w.resetsIn)}` : "",

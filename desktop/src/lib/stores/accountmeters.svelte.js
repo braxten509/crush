@@ -18,7 +18,7 @@ import { cliState, loadCLIState } from "../accounts/state.svelte.js";
 import { api } from "../engine/api.js";
 import { AGY, CLAUDE, CODEX } from "../fallback/blocks.js";
 import { fallback, loadFallback, normalizeStopRule, stopRuleKey } from "../fallback/store.svelte.js";
-import { limitWindows, meterLevel, nameWords, usageWindows } from "../footer.js";
+import { claudeSessionAllowance, limitWindows, meterLevel, nameWords, usageWindows } from "../footer.js";
 import { leftPercent, limits, limitsKey, readTime } from "./limits.svelte.js";
 
 const KEY = "crush-desktop.account-meters";
@@ -228,6 +228,12 @@ export function accountGroups({ accounts = [], byKind = {}, inUse = { kind: "", 
         const reading = byKind[limitsKey(kind, a.id)] ?? null;
         const read = Boolean(readTime(reading?.read_at));
         const split = splitWindows(kind, reading);
+        const allowance = read ? claudeSessionAllowance(reading, now) : null;
+        const parts = SPAN_WINDOWS.map((name) => (read ? partOf(split.own, name, now) : null));
+        if (allowance) {
+          const left = Math.round(allowance.left);
+          parts[0] = { left, level: meterLevel(left), estimated: allowance.estimated };
+        }
         let state = "ready";
         if (!a.signed_in) state = "signed-out";
         else if (!read) state = reading?.state === "error" ? "error" : "checking";
@@ -239,7 +245,7 @@ export function accountGroups({ accounts = [], byKind = {}, inUse = { kind: "", 
           email: a.email || ([a.name, a.label].find((n) => String(n ?? "").includes("@")) ?? ""),
           inUse: inUse.kind === kind && (inUse.account ?? "") === a.id,
           state,
-          parts: SPAN_WINDOWS.map((name) => (read ? partOf(split.own, name, now) : null)),
+          parts,
           families: !read || !a.signed_in ? [] : split.families.map((f) => ({ name: f.name, parts: SPAN_WINDOWS.map((name) => partOf(f.windows, name, now)) })),
         };
       }),
@@ -316,12 +322,15 @@ function combineParts(entries) {
   if (entries.length === 0) return null;
   let sumLeft = 0;
   let sumMax = 0;
-  for (const { left, reserve } of entries) {
-    sumLeft += Math.max(0, left - reserve);
+  let estimated = false;
+  for (const { left, reserve, allowance } of entries) {
+    const usable = Math.max(0, left - reserve);
+    estimated ||= Boolean(allowance?.estimated && allowance.left < usable);
+    sumLeft += Math.min(usable, allowance?.left ?? usable);
     sumMax += Math.max(0, 100 - reserve);
   }
   const pct = sumMax > 0 ? Math.max(0, Math.min(100, Math.round((sumLeft / sumMax) * 100))) : 0;
-  return { left: pct, level: meterLevel(pct) };
+  return { left: pct, level: meterLevel(pct), ...(estimated ? { estimated } : {}) };
 }
 
 // Combined usage remaining per provider (0-100% of usable pool across signed-in
@@ -350,6 +359,7 @@ export function providerTotals({ accounts = [], byKind = {}, inUse = { kind: "",
         idle: Boolean(reading.error),
         rule,
         split: splitWindows(kind, reading),
+        allowance: claudeSessionAllowance(reading, now),
       });
     }
     if (readAccounts.length === 0) {
@@ -370,7 +380,8 @@ export function providerTotals({ accounts = [], byKind = {}, inUse = { kind: "",
         if (!part) continue;
         const fallbackRes = accountReserve({ fallbackOrder, providers, kind, accountId: acct.id, windows: acct.split.own, subFamily: false });
         const stopRes = stopRuleReserve({ rule: acct.rule, spanName, partsBySpan });
-        list.push({ left: part.left, reserve: Math.max(fallbackRes, stopRes) });
+        const allowance = spanName === "5h" ? acct.allowance : null;
+        list.push({ left: part.left, reserve: Math.max(fallbackRes, stopRes), allowance });
       }
       return combineParts(list);
     });
@@ -485,7 +496,7 @@ export function modelTotalWindows({
       }
       const prev = spanMap.get(span);
       if (!prev || w.left < prev.left) {
-        spanMap.set(span, { left: w.left, resetsIn: w.resetsIn });
+        spanMap.set(span, w);
       }
     }
 
@@ -493,7 +504,7 @@ export function modelTotalWindows({
       const partsBySpan = Object.fromEntries(
         SPAN_WINDOWS.map((s) => {
           const p = spanMap.get(s);
-          return [s, p ? { left: Math.round(p.left) } : null];
+          return [s, p ? { left: Math.round(p.rawLeft ?? p.left) } : null];
         }),
       );
       const isSubFamily = Boolean(famKey);
@@ -513,7 +524,8 @@ export function modelTotalWindows({
         const bucket = buckets.get(key);
         const stopRes = stopRuleReserve({ rule: acct.rule, spanName: span, partsBySpan });
         const reserve = Math.max(fallbackRes, stopRes);
-        bucket.entries.push({ left: Math.round(item.left), reserve });
+        const allowance = item.rawLeft === undefined ? null : item;
+        bucket.entries.push({ left: Math.round(item.rawLeft ?? item.left), reserve, allowance });
         // Soonest future refill among accounts that can add usable quota (not
         // already at 100% left and not 100%-reserved).
         if (reserve < 100 && item.left < 100 && item.resetsIn != null && item.resetsIn > 0) {
@@ -531,6 +543,7 @@ export function modelTotalWindows({
     out.push({
       name: bucket.name,
       left: combined.left,
+      ...(combined.estimated ? { estimated: true } : {}),
       resetsIn: bucket.soonestReset,
       total: true,
       ...(bucket.family ? { family: bucket.family } : {}),

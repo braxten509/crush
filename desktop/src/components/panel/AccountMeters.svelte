@@ -79,7 +79,7 @@
   <span class="part">
     {#if part}
       <span class="bar"><span class="fill {part.level}" style:width="{part.left}%"></span></span>
-      <span class="pct {part.level}"><span class="room" aria-hidden="true">100%</span><span>{part.left}%</span></span>
+      <span class="pct {part.level}"><span class="room" aria-hidden="true">100%</span><span>{part.estimated ? "~" : ""}{part.left}%</span></span>
     {:else}
       <span class="pct none">–</span>
     {/if}
@@ -90,7 +90,7 @@
   <div class="total-cell">
     {#if part}
       <span class="bar"><span class="fill {part.level}" style:width="{part.left}%"></span></span>
-      <span class="pct {part.level}"><span class="room" aria-hidden="true">100%</span><span>{part.left}%</span></span>
+      <span class="pct {part.level}"><span class="room" aria-hidden="true">100%</span><span>{part.estimated ? "~" : ""}{part.left}%</span></span>
     {:else}
       <span class="pct none">–</span>
     {/if}

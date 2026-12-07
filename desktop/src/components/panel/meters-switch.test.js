@@ -193,6 +193,62 @@ describe("the meters follow the shown chat's model after a change", () => {
     }
   });
 
+  it("caps each Claude account's five-hour allowance at what its week can still cover", async () => {
+    await showChat("claude-code", "claude-2");
+    const svelte = await import("svelte");
+    const { accountMeters } = await import("../../lib/stores/accountmeters.svelte.js");
+    const { fallback } = await import("../../lib/fallback/store.svelte.js");
+    const AccountMeters = (await import("./AccountMeters.svelte")).default;
+    vi.useFakeTimers();
+    let mounted;
+    try {
+      vi.setSystemTime(new Date("2026-12-06T10:00:00Z"));
+      accountMeters.on = true;
+      accountMeters.totalsOn = true;
+      fallback.loaded = true;
+      fallback.accounts = ["", "claude-2"].map((id) => ({ id, kind: "claude-code", signed_in: true }));
+      const updateUsage = (account, readAt, sessionUsed, weekUsed) => limits.applyLimits({
+        kind: "claude-code", account, state: "ready", read_at: readAt,
+        windows: [
+          { name: "5h", used: sessionUsed, resets_at: account ? "2026-12-06T10:00:20Z" : "2026-12-06T12:00:00Z" },
+          { name: "Weekly", used: weekUsed, resets_at: "2026-12-06T10:00:50Z" },
+        ],
+      });
+      updateUsage("", "2026-12-06T09:50:00Z", 20, 40);
+      updateUsage("claude-2", "2026-12-06T09:50:00Z", 46, 94);
+      updateUsage("claude-2", "2026-12-06T09:55:00Z", 66, 98);
+
+      mounted = svelte.mount(AccountMeters, { target: document.body });
+      svelte.flushSync();
+      const row = () => document.querySelector('[data-account="claude-2"]')?.textContent;
+      const total = () => document.querySelector('[data-provider-total="claude-code"]')?.textContent;
+      const top = () => panel.meterNow().meters.find((meter) => meter.id === "limit_5h");
+      expect(row()).toContain("~10%");
+      expect(total()).toContain("~45%");
+      expect(top()?.left).toBe(10);
+
+      updateUsage("claude-2", "2026-12-06T09:59:00Z", 66, 100);
+      svelte.flushSync();
+      expect(row()).not.toContain("34%");
+      expect(total()).toContain("40%");
+      expect(top()?.left).toBe(0);
+      accountMeters.hideTopLimits = true;
+      expect(top()?.left).toBe(40);
+
+      vi.advanceTimersByTime(30_000);
+      svelte.flushSync();
+      expect(top()?.left).toBe(40);
+      expect(total()).toContain("40%");
+      vi.advanceTimersByTime(30_000);
+      svelte.flushSync();
+      expect(top()?.left).toBe(90);
+      expect(total()).toContain("90%");
+    } finally {
+      if (mounted) svelte.unmount(mounted);
+      vi.useRealTimers();
+    }
+  });
+
   it("shows combined top-right totals with (TOTAL) and 'more in' independently of the Totals box", async () => {
     vi.useFakeTimers();
     const svelte = await import("svelte");

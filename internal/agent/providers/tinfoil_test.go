@@ -1,12 +1,16 @@
 package providers
 
 import (
+	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
@@ -93,4 +97,42 @@ func TestTinfoilRefusesUnprovenServer(t *testing.T) {
 	_, err = languageModel.Generate(t.Context(), fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("secret")}})
 	require.Error(t, err)
 	require.Zero(t, hits.Load())
+}
+
+func TestTinfoilHonorsRetryAfter(t *testing.T) {
+	transport := &tinfoilTransport{inner: tinfoilRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Retry-After": {"39"}, "Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"Slow down"}}`)),
+			Request:    req,
+		}, nil
+	})}
+	provider, err := openaicompat.New(
+		openaicompat.WithBaseURL("https://tinfoil.example.invalid/v1"),
+		openaicompat.WithAPIKey("test-key"),
+		openaicompat.WithHTTPClient(&http.Client{Transport: transport}),
+	)
+	require.NoError(t, err)
+	model, err := provider.LanguageModel(t.Context(), "inkling-2-small")
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var retryDelay time.Duration
+	_, err = fantasy.NewAgent(model).Stream(ctx, fantasy.AgentStreamCall{
+		Prompt: "finish the task",
+		OnRetry: func(_ *fantasy.ProviderError, delay time.Duration) {
+			retryDelay = delay
+			cancel()
+		},
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 39*time.Second, retryDelay)
+}
+
+type tinfoilRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f tinfoilRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }

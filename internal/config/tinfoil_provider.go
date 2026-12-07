@@ -137,10 +137,24 @@ func LoadTinfoilModels(body []byte) ([]catwalk.Model, error) {
 		m.Capabilities.Vision = e.Multimodal
 		if e.Reasoning {
 			m.Reasoning.Thinking = catwalk.ThinkingToggleable
+			if p := e.ReasoningParams; p != nil {
+				if chat, ok := p.Params["/v1/chat/completions"]; ok {
+					reasoning[e.ID] = TinfoilReasoning{EffortMap: p.EffortMap, Enable: chat.Enable, Disable: chat.Disable}
+				}
+			}
 			var levels []string
 			for _, level := range tinfoilLevels {
 				if _, ok := e.Intelligence[level]; ok {
 					levels = append(levels, level)
+				}
+			}
+			// A model can advertise effort settings before it has scores.
+			if len(levels) == 0 {
+				effortMap := reasoning[e.ID].EffortMap
+				for _, level := range tinfoilLevels {
+					if effortMap[level] != "" {
+						levels = append(levels, level)
+					}
 				}
 			}
 			if len(levels) > 0 {
@@ -148,11 +162,6 @@ func LoadTinfoilModels(body []byte) ([]catwalk.Model, error) {
 			}
 			if slices.Contains(levels, "medium") {
 				m.Reasoning.DefaultEffortLevel = "medium"
-			}
-		}
-		if p := e.ReasoningParams; e.Reasoning && p != nil {
-			if chat, ok := p.Params["/v1/chat/completions"]; ok {
-				reasoning[e.ID] = TinfoilReasoning{EffortMap: p.EffortMap, Enable: chat.Enable, Disable: chat.Disable}
 			}
 		}
 		models = append(models, m)

@@ -64,7 +64,17 @@ func (t *tinfoilTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 	inner := t.inner
 	t.mu.Unlock()
-	return inner.RoundTrip(req)
+	resp, err := inner.RoundTrip(req)
+	if err == nil && resp.StatusCode == http.StatusTooManyRequests {
+		// Fantasy v0.45.1 may lose the lowercase aliases its retry code reads.
+		// Keep the original headers for net/http and supply those aliases too.
+		for _, name := range []string{"retry-after", "retry-after-ms"} {
+			if values := resp.Header.Values(name); len(values) > 0 {
+				resp.Header[name] = values
+			}
+		}
+	}
+	return resp, err
 }
 
 // tinfoilQuirk sends each Tinfoil model's thinking switch the way Tinfoil's

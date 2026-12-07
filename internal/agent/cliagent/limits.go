@@ -982,8 +982,11 @@ var claudeUsageURL = "https://api.anthropic.com/api/oauth/usage"
 // claudeCredentials is the OAuth part of Claude Code's credentials file.
 type claudeCredentials struct {
 	OAuth struct {
-		AccessToken string `json:"accessToken"`
-		ExpiresAt   int64  `json:"expiresAt"`
+		AccessToken           string   `json:"accessToken"`
+		RefreshToken          string   `json:"refreshToken"`
+		ExpiresAt             int64    `json:"expiresAt"`
+		RefreshTokenExpiresAt int64    `json:"refreshTokenExpiresAt"`
+		Scopes                []string `json:"scopes"`
 	} `json:"claudeAiOauth"`
 }
 
@@ -1022,7 +1025,8 @@ func refreshClaudeLogin(ctx context.Context, account string) error {
 
 // fetchClaudeLimits asks Anthropic's usage endpoint (the one behind
 // Claude Code's /usage) with the account's Claude Code login. An expired
-// token is renewed first through Claude Code's own status command.
+// or rejected access token is renewed first via OAuth refresh (falling back
+// to Claude Code's status command when no refresh token is stored).
 func fetchClaudeLimits(ctx context.Context) ([]Limit, error) {
 	dir := config.AccountDir(LimitAccount(ctx))
 	if dir == "" {
@@ -1036,23 +1040,32 @@ func fetchClaudeLimits(ctx context.Context) ([]Limit, error) {
 	if err != nil {
 		return nil, err
 	}
+	refreshed := false
 	if claudeLoginExpired(creds) {
-		if err := refreshClaudeLogin(ctx, LimitAccount(ctx)); err != nil {
-			return nil, fmt.Errorf("claude login expired: %w", err)
-		}
-		creds, err = readClaudeCredentials(dir)
+		creds, err = renewClaudeLogin(ctx, dir, LimitAccount(ctx), "")
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("claude login expired: %w", err)
 		}
 		if claudeLoginExpired(creds) {
 			return nil, errors.New("claude login expired")
 		}
+		refreshed = true
 	}
 	var usage map[string]json.RawMessage
-	err = getJSON(ctx, claudeUsageURL, map[string]string{
-		"Authorization":  "Bearer " + creds.OAuth.AccessToken,
-		"anthropic-beta": "oauth-2025-04-20",
-	}, &usage)
+	readUsage := func(token string) error {
+		return getJSON(ctx, claudeUsageURL, map[string]string{
+			"Authorization":  "Bearer " + token,
+			"anthropic-beta": "oauth-2025-04-20",
+		}, &usage)
+	}
+	err = readUsage(creds.OAuth.AccessToken)
+	var statusErr httpStatusError
+	if err != nil && !refreshed && creds.OAuth.RefreshToken != "" && errors.As(err, &statusErr) && statusErr.code == http.StatusUnauthorized {
+		if renewed, rerr := renewClaudeLogin(ctx, dir, LimitAccount(ctx), creds.OAuth.AccessToken); rerr == nil && !claudeLoginExpired(renewed) {
+			usage = nil
+			err = readUsage(renewed.OAuth.AccessToken)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1287,6 +1300,16 @@ func SetConsumeRefillForTest(fn func(ctx context.Context, account string) (strin
 	return func() { consumeRefill = saved }
 }
 
+type httpStatusError struct {
+	url    string
+	code   int
+	status string
+}
+
+func (e httpStatusError) Error() string {
+	return fmt.Sprintf("%s: %s", e.url, e.status)
+}
+
 func getJSON(ctx context.Context, url string, headers map[string]string, v any) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -1307,7 +1330,7 @@ func getJSON(ctx context.Context, url string, headers map[string]string, v any) 
 		return refusedError{msg: fmt.Sprintf("%s: %s", url, resp.Status), after: time.Duration(after) * time.Second}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: %s", url, resp.Status)
+		return httpStatusError{url: url, code: resp.StatusCode, status: resp.Status}
 	}
 	return json.NewDecoder(resp.Body).Decode(v)
 }

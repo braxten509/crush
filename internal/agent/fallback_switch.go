@@ -144,12 +144,63 @@ type outKey struct {
 type fallbackState struct {
 	mu  sync.Mutex
 	out map[outKey]fallbackOut
+	// active counts in-flight fallback handoff checks per session so the
+	// chat and workspace stay busy while accounts are verified and switched.
+	active map[string]int
 	// ret is each chat's planned way back, by chat: every chat follows the
 	// order on its own model (owner, 2026-10-24).
 	ret map[string]*fallback.Return
 	// now is the clock and send continues a chat; tests replace them.
 	now  func() time.Time
 	send func(sessionID string)
+}
+
+func (c *coordinator) beginFallbackCheck(sessionID string) func() {
+	c.fallback.mu.Lock()
+	if c.fallback.active == nil {
+		c.fallback.active = map[string]int{}
+	}
+	c.fallback.active[sessionID]++
+	c.fallback.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.fallback.mu.Lock()
+			if n := c.fallback.active[sessionID]; n <= 1 {
+				delete(c.fallback.active, sessionID)
+			} else {
+				c.fallback.active[sessionID] = n - 1
+			}
+			c.fallback.mu.Unlock()
+		})
+	}
+}
+
+func (c *coordinator) fallbackCheckActive(sessionID string) bool {
+	c.fallback.mu.Lock()
+	defer c.fallback.mu.Unlock()
+	return c.fallback.active[sessionID] > 0
+}
+
+func (c *coordinator) anyFallbackCheckActive() bool {
+	c.fallback.mu.Lock()
+	defer c.fallback.mu.Unlock()
+	return len(c.fallback.active) > 0
+}
+
+func (c *coordinator) fallbackBusySessions() []string {
+	c.fallback.mu.Lock()
+	defer c.fallback.mu.Unlock()
+	if len(c.fallback.active) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(c.fallback.active))
+	for id, n := range c.fallback.active {
+		if n > 0 {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func (s *fallbackState) clock() time.Time {
@@ -399,6 +450,7 @@ func (c *coordinator) fallbackBeforeTurn(ctx context.Context, sessionID string) 
 	if route.at < 0 {
 		return
 	}
+	defer c.beginFallbackCheck(sessionID)()
 	b := route.Blocks[route.at]
 	acct := fallback.BlockAccount(b, c.providerKind)
 	checks := c.checks(ctx)
@@ -586,6 +638,7 @@ func (c *coordinator) handleAccountError(ctx context.Context, sessionID string, 
 	if err == nil || errors.As(err, new(recoveredAccountError)) {
 		return false
 	}
+	defer c.beginFallbackCheck(sessionID)()
 	if c.fallbackOnOutModel(ctx, sessionID, model, err) {
 		return true
 	}

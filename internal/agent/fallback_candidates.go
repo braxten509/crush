@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/accounts"
@@ -123,32 +124,96 @@ func (c *coordinator) fallbackRoute(start, cur config.SelectedModel, parent *str
 // hidden probe: a tool with a usage meter must confirm room live before a
 // switch (owner, 2026-12-06).
 type fallbackChecks struct {
-	c       *coordinator
-	ctx     context.Context
-	results map[fallback.Account]error
+	c     *coordinator
+	ctx   context.Context
+	mu    sync.Mutex
+	calls map[fallback.Account]*fallbackCheckCall
 }
 
-var errSignedOut = errors.New("account is signed out")
+type fallbackCheckCall struct {
+	done chan struct{}
+	err  error
+}
+
+var (
+	errSignedOut          = errors.New("account is signed out")
+	agyFallbackRetryDelay = 500 * time.Millisecond
+)
 
 func (c *coordinator) checks(ctx context.Context) *fallbackChecks {
-	return &fallbackChecks{c: c, ctx: ctx, results: make(map[fallback.Account]error)}
+	return &fallbackChecks{c: c, ctx: ctx, calls: make(map[fallback.Account]*fallbackCheckCall)}
+}
+
+func (f *fallbackChecks) fetch(ctx context.Context, a fallback.Account) error {
+	switch {
+	case a.Kind == "", a.Kind != config.TypeAGYCLI && config.HasAccounts(a.Kind) && !accounts.SignedIn(a.Kind, a.ID):
+		return errSignedOut
+	case (a.Kind == config.TypeOpenCodeCLI || a.Kind == config.TypeOpenCodeZenCLI) && !cliagent.SignedIn(a.Kind):
+		return errSignedOut
+	default:
+		readOnce := func() error {
+			readCtx, cancel := context.WithTimeout(ctx, fallbackReadyTimeout)
+			defer cancel()
+			return cliagent.ReadAccountLimitsNow(readCtx, a.Kind, a.ID)
+		}
+		err := readOnce()
+		if err != nil && a.Kind == config.TypeAGYCLI && !errors.Is(err, cliagent.ErrAGYSignedOut) && !errors.Is(err, cliagent.ErrNoUsageSource) && ctx.Err() == nil {
+			if agyFallbackRetryDelay > 0 {
+				timer := time.NewTimer(agyFallbackRetryDelay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				case <-timer.C:
+				}
+			}
+			err = readOnce()
+		}
+		return err
+	}
+}
+
+func (f *fallbackChecks) start(ctx context.Context, a fallback.Account) *fallbackCheckCall {
+	f.mu.Lock()
+	if call, ok := f.calls[a]; ok {
+		f.mu.Unlock()
+		return call
+	}
+	call := &fallbackCheckCall{done: make(chan struct{})}
+	f.calls[a] = call
+	f.mu.Unlock()
+	go func() {
+		call.err = f.fetch(ctx, a)
+		close(call.done)
+	}()
+	return call
+}
+
+// prefetch starts live usage checks concurrently for independent AGY
+// accounts so a multi-account handoff takes one probe round-trip instead of
+// waiting through every exhausted account in sequence.
+func (f *fallbackChecks) prefetch(ctx context.Context, accts []fallback.Account) {
+	if len(accts) < 2 {
+		return
+	}
+	seen := make(map[fallback.Account]bool, len(accts))
+	for _, a := range accts {
+		if a.Kind != config.TypeAGYCLI || seen[a] {
+			continue
+		}
+		seen[a] = true
+		f.start(ctx, a)
+	}
 }
 
 func (f *fallbackChecks) read(a fallback.Account, model string, moveAt float64) (fallback.Reading, error) {
-	err, ok := f.results[a]
-	if !ok {
-		switch {
-		case a.Kind == "", a.Kind != config.TypeAGYCLI && config.HasAccounts(a.Kind) && !accounts.SignedIn(a.Kind, a.ID):
-			err = errSignedOut
-		case (a.Kind == config.TypeOpenCodeCLI || a.Kind == config.TypeOpenCodeZenCLI) && !cliagent.SignedIn(a.Kind):
-			err = errSignedOut
-		default:
-			ctx, cancel := context.WithTimeout(f.ctx, fallbackReadyTimeout)
-			err = cliagent.ReadAccountLimitsNow(ctx, a.Kind, a.ID)
-			cancel()
-		}
-		f.results[a] = err
+	call := f.start(f.ctx, a)
+	select {
+	case <-call.done:
+	case <-f.ctx.Done():
+		return fallback.Reading{Known: true, Used: 100}, f.ctx.Err()
 	}
+	err := call.err
 	if errors.Is(err, cliagent.ErrAGYSignedOut) || err == errSignedOut || f.ctx.Err() != nil {
 		return fallback.Reading{Known: true, Used: 100}, err
 	}
@@ -189,6 +254,25 @@ func (c *coordinator) decideWithChecks(ctx context.Context, route fallbackRoute,
 	if checks == nil {
 		checks = c.checks(ctx)
 	}
+	prefetchCtx, cancelPrefetch := context.WithCancel(ctx)
+	defer cancelPrefetch()
+	var agyCandidates []fallback.Account
+	for _, i := range route.preferred {
+		a := fallback.BlockAccount(route.Blocks[i], c.providerKind)
+		if a.Kind == config.TypeAGYCLI {
+			agyCandidates = append(agyCandidates, a)
+		}
+	}
+	for i, b := range saved.Blocks {
+		if i == at || b.Type != config.FallbackUse {
+			continue
+		}
+		a := fallback.BlockAccount(b, c.providerKind)
+		if a.Kind == config.TypeAGYCLI && (a != acct || b.Model != from.Model) {
+			agyCandidates = append(agyCandidates, a)
+		}
+	}
+	checks.prefetch(prefetchCtx, agyCandidates)
 	now := c.fallback.clock()
 	current := c.fallbackReadings(now, nil)(acct, from.Model, from.MoveAtPercent)
 	fresh := checks.reading()

@@ -660,15 +660,30 @@ func refreshUsageDuringTurn(ctx context.Context, k limitKey) {
 
 // ReadAccountLimitsNow reads one account's usage limits fresh from the tool
 // into the store (bypassing another engine's shared cache), waiting out a
-// refresh already on its way rather than failing. It returns the reading's
-// error; ErrNoUsageSource for a CLI without one.
+// refresh already on its way rather than failing. If that in-flight refresh
+// just landed a fresh reading, reuse it instead of starting a duplicate fetch.
+// It returns the reading's error; ErrNoUsageSource for a CLI without one.
 func ReadAccountLimitsNow(ctx context.Context, kind catwalk.Type, account string) error {
+	k := limitKey{kind, account}
+	started := time.Now()
 	liveCtx := freshLimits(ctx)
+	waited := false
 	for {
-		_, err := refreshLimits(liveCtx, limitKey{kind, account}, true)
+		if waited {
+			limitStore.Lock()
+			pending := limitStore.pending[k]
+			fresh := !pending && limitStore.lastErr[k] == "" && !limitStore.readAt[k].Before(started) &&
+				(len(limitStore.byKind[k]) > 0 || limitStore.credits[k] != nil)
+			limitStore.Unlock()
+			if fresh {
+				return nil
+			}
+		}
+		_, err := refreshLimits(liveCtx, k, true)
 		if !errors.Is(err, errRefreshPending) {
 			return err
 		}
+		waited = true
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

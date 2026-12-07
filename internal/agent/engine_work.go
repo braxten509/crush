@@ -115,6 +115,9 @@ func (c *coordinator) busySessions() []string {
 	for id := range a.handoffs.Seq2() {
 		add(id)
 	}
+	for _, id := range c.fallbackBusySessions() {
+		add(id)
+	}
 	slices.Sort(out)
 	return out
 }

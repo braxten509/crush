@@ -411,7 +411,7 @@ func (c *coordinator) RecallQueuedPrompt(sessionID string) *message.QueuedPrompt
 }
 
 func (c *coordinator) IsBusy() bool {
-	return c.currentAgent().IsBusy()
+	return c.currentAgent().IsBusy() || c.anyFallbackCheckActive()
 }
 
 // IsSessionBusy reports whether anything is working on sessionID, subagents
@@ -423,7 +423,7 @@ func (c *coordinator) IsSessionBusy(sessionID string) bool {
 	if c.tasks != nil && c.tasks.childRunning(sessionID) {
 		return true
 	}
-	return c.currentAgent().IsSessionBusy(sessionID) || c.subSessionBusy(sessionID)
+	return c.currentAgent().IsSessionBusy(sessionID) || c.subSessionBusy(sessionID) || c.fallbackCheckActive(sessionID)
 }
 
 func (c *coordinator) ListSettledMessages(ctx context.Context, sessionID string) ([]message.Message, error) {

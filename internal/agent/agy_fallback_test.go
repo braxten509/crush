@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -137,4 +139,146 @@ func TestAGYLiveFallbackRefillsNewAccountsAndStrictCheck(t *testing.T) {
 	quotas["agy-3"].geminiUsed = 100
 	require.True(t, c.handleAccountError(t.Context(), sid, chatModelOf(t, c, sid), errors.New("agy: Individual quota reached. Resets in 2h.")))
 	require.Equal(t, "agy-4", chatModelOf(t, c, sid).Account, "newly added AGY account on disk must be picked live")
+}
+
+// While handleAccountError checks other AGY accounts, the chat and workspace
+// must stay busy so idle-folder eviction cannot shut down the engine mid-switch.
+func TestAGYFallbackBusyDuringHandoff(t *testing.T) {
+	const (
+		geminiModel = "gemini-4-neon-xhigh"
+		kind        = config.TypeAGYCLI
+	)
+	base := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	clock := &fakeClock{now: base}
+
+	c, sid := fallbackCoordinator(t, []config.FallbackBlock{useBlock(kind, "agy-2", geminiModel)}, nil, nil)
+	c.fallback.now = clock.Now
+	c.limitRetries.now = clock.Now
+	cfg := c.cfg.Config()
+	cfg.Providers.Set(string(kind), config.ProviderConfig{
+		ID:     string(kind),
+		Name:   "AGY",
+		Type:   kind,
+		Models: []catwalk.Model{{ID: geminiModel, Name: "Gemini 4 Neon"}},
+	})
+	cfg.Options.Accounts = []config.Account{
+		{ID: "agy-2", Kind: kind},
+		{ID: "agy-3", Kind: kind},
+	}
+	cfg.Options.AccountOrder = map[string][]string{string(kind): {"agy-2", "agy-3"}}
+	cfg.Options.Fallback = &config.FallbackOrder{On: true, AccountsFirst: true}
+	setChatModel(t, c, sid, config.SelectedModel{Provider: string(kind), Model: geminiModel, Account: "agy-2"})
+
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	t.Cleanup(cliagent.SetLimitFetchersForTest(map[catwalk.Type]func(context.Context) ([]cliagent.Limit, error){
+		kind: func(ctx context.Context) ([]cliagent.Limit, error) {
+			if cliagent.LimitAccount(ctx) == "agy-3" {
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				<-release
+				return []cliagent.Limit{{Name: "5h", Model: "Gemini 4 Neon", Used: 10, ResetsAt: base.Add(4 * time.Hour)}}, nil
+			}
+			return []cliagent.Limit{{Name: "5h", Model: "Gemini 4 Neon", Used: 100, ResetsAt: base.Add(2 * time.Hour)}}, nil
+		},
+	}))
+
+	done := make(chan bool, 1)
+	go func() {
+		done <- c.handleAccountError(t.Context(), sid, chatModelOf(t, c, sid), errors.New("agy: Individual quota reached. Resets in 2h."))
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for fallback check to start")
+	}
+
+	require.True(t, c.IsBusy(), "coordinator must stay busy during fallback handoff")
+	require.True(t, c.IsSessionBusy(sid), "session must stay busy during fallback handoff")
+	require.True(t, HasRunningWork(c), "workspace must report running work during fallback handoff")
+	chats, _ := RunningWork(c)
+	require.Equal(t, 1, chats, "RunningWork must count the session undergoing fallback handoff")
+
+	close(release)
+	require.True(t, <-done)
+	require.Equal(t, "agy-3", chatModelOf(t, c, sid).Account)
+	require.False(t, c.fallbackCheckActive(sid), "fallback busy mark clears after handoff returns")
+}
+
+// AGY fallback prefetches candidate accounts in parallel and retries once on a
+// transient usage-read failure so an account with room is not skipped.
+func TestAGYFallbackParallelPrefetchAndRetryOnce(t *testing.T) {
+	const (
+		geminiModel = "gemini-4-neon-xhigh"
+		kind        = config.TypeAGYCLI
+	)
+	savedDelay := agyFallbackRetryDelay
+	agyFallbackRetryDelay = time.Millisecond
+	t.Cleanup(func() { agyFallbackRetryDelay = savedDelay })
+
+	base := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	clock := &fakeClock{now: base}
+
+	c, sid := fallbackCoordinator(t, []config.FallbackBlock{useBlock(kind, "agy-2", geminiModel)}, nil, nil)
+	c.fallback.now = clock.Now
+	c.limitRetries.now = clock.Now
+	cfg := c.cfg.Config()
+	cfg.Providers.Set(string(kind), config.ProviderConfig{
+		ID:     string(kind),
+		Name:   "AGY",
+		Type:   kind,
+		Models: []catwalk.Model{{ID: geminiModel, Name: "Gemini 4 Neon"}},
+	})
+	cfg.Options.Accounts = []config.Account{
+		{ID: "agy-2", Kind: kind},
+		{ID: "agy-3", Kind: kind},
+		{ID: "agy-4", Kind: kind},
+		{ID: "agy-5", Kind: kind},
+	}
+	cfg.Options.AccountOrder = map[string][]string{string(kind): {"agy-5", "agy-4", "agy-2", "agy-3", ""}}
+	cfg.Options.Fallback = &config.FallbackOrder{On: true, AccountsFirst: true}
+	setChatModel(t, c, sid, config.SelectedModel{Provider: string(kind), Model: geminiModel, Account: "agy-2"})
+
+	var (
+		mu          sync.Mutex
+		started     = map[string]bool{}
+		allParallel = make(chan struct{})
+		agy3Calls   atomic.Int32
+	)
+	t.Cleanup(cliagent.SetLimitFetchersForTest(map[catwalk.Type]func(context.Context) ([]cliagent.Limit, error){
+		kind: func(ctx context.Context) ([]cliagent.Limit, error) {
+			id := cliagent.LimitAccount(ctx)
+			mu.Lock()
+			started[id] = true
+			if started["agy-5"] && started["agy-4"] && started["agy-3"] {
+				select {
+				case <-allParallel:
+				default:
+					close(allParallel)
+				}
+			}
+			mu.Unlock()
+			select {
+			case <-allParallel:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(2 * time.Second):
+				return nil, errors.New("candidates were not prefetched in parallel")
+			}
+			if id == "agy-3" {
+				if agy3Calls.Add(1) == 1 {
+					return nil, errors.New("temporary usage glitch")
+				}
+				return []cliagent.Limit{{Name: "5h", Model: "Gemini 4 Neon", Used: 15, ResetsAt: base.Add(4 * time.Hour)}}, nil
+			}
+			return []cliagent.Limit{{Name: "5h", Model: "Gemini 4 Neon", Used: 100, ResetsAt: base.Add(2 * time.Hour)}}, nil
+		},
+	}))
+
+	require.True(t, c.handleAccountError(t.Context(), sid, chatModelOf(t, c, sid), errors.New("agy: Individual quota reached. Resets in 2h.")))
+	require.Equal(t, "agy-3", chatModelOf(t, c, sid).Account, "transient failure on agy-3 must be retried once and selected")
+	require.Equal(t, int32(2), agy3Calls.Load(), "agy-3 should be called twice (initial failure + single retry)")
 }

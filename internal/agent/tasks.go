@@ -581,7 +581,7 @@ func HasRunningWork(c Coordinator) bool {
 	// Dispatch registers the active turn before releasing that reservation.
 	// Read those stages in order so a handoff cannot pass between checks.
 	a, ok := co.currentAgent().(*sessionAgent)
-	return ok && (a.acceptedRuns.Len() > 0 || a.IsBusy())
+	return ok && (a.acceptedRuns.Len() > 0 || a.IsBusy()) || co.anyFallbackCheckActive()
 }
 
 func (h *taskHub) hasAnyWork() bool {

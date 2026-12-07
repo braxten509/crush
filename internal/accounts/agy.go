@@ -104,7 +104,7 @@ func AGYLoginStatus(ctx context.Context, id string) (bool, error) {
 	if testing.Testing() {
 		return false, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	ring, err := openAGYKeyring(ctx, config.AccountDir(id))
 	if err != nil {

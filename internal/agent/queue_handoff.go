@@ -69,14 +69,21 @@ func (s *sessionScheduler) hasAcceptedFollowUpsLocked(sessionID string) bool {
 
 // startQueueHandoffLocked requires dispatchMu. Unlike Cancel, Interrupt
 // cancels only primary acceptances; accepted follow-ups retain queue ownership.
-func (s *sessionScheduler) startQueueHandoffLocked(sessionID string, interrupt bool) {
+func (s *sessionScheduler) startQueueHandoffLocked(sessionID string, interrupt bool) bool {
 	h := &queueHandoff{wake: make(chan struct{}, 1)}
-	calls, _ := s.interrupting.Take(sessionID)
+	var steered, retained []SessionAgentCall
 	if interrupt {
-		if s, _ := s.steering.Get(sessionID); s != nil {
-			calls = append(calls, s.takePendingSteered()...)
+		if steps, _ := s.steering.Get(sessionID); steps != nil {
+			var err error
+			steered, retained, err = steps.takeSteeredForInterrupt()
+			if err != nil {
+				slog.Error("Could not save AGY results before interrupting", "session_id", sessionID, "error", err)
+				return false
+			}
 		}
 	}
+	calls, _ := s.interrupting.Take(sessionID)
+	calls = append(calls, steered...)
 	queued, _ := s.messageQueue.Take(sessionID)
 	calls = append(calls, queued...)
 	if interrupt {
@@ -100,13 +107,15 @@ func (s *sessionScheduler) startQueueHandoffLocked(sessionID string, interrupt b
 	s.acceptedMu.Unlock()
 	if interrupt {
 		s.cancelActiveLocked(sessionID)
+		s.publishCanceledQueueDrops(retained)
 	}
 	if len(calls) == 0 && pending == 0 {
-		return
+		return true
 	}
 	s.interrupting.Set(sessionID, calls)
 	s.handoffs.Set(sessionID, h)
 	go s.dispatchQueueHandoff(sessionID, h)
+	return true
 }
 
 func (s *sessionScheduler) cancelHandoffLeasesLocked(sessionID string, h *queueHandoff) {

@@ -359,6 +359,85 @@ cat >/dev/null
 	require.EqualValues(t, 15, usage.InputTokens, "both prompts' usage counts")
 }
 
+func TestAGYWarnsOnSilenceAndClearsOnProgress(t *testing.T) {
+	old := agyStallWarningAfter
+	agyStallWarningAfter = 150 * time.Millisecond
+	t.Cleanup(func() { agyStallWarningAfter = old })
+	dir := t.TempDir()
+	script := `#!/bin/sh
+read -r _
+echo '{"jsonrpc":"2.0","id":"1","result":{"protocolVersion":1}}'
+read -r _
+echo '{"jsonrpc":"2.0","id":"2","result":{"sessionId":"conv1"}}'
+read -r _
+echo '{"jsonrpc":"2.0","id":"set-model","result":{}}'
+read -r _
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"c1","kind":"execute","title":"work","status":"completed","rawInput":{"CommandLine":"true"}}}}'
+read -r steer
+case "$steer" in *'"id":"steer-1"'*JOB_RESULT*) ;; *) exit 8;; esac
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Received."}}}}'
+read -r recovery
+case "$recovery" in *'"id":"steer-2"'*RESUME*) ;; *) exit 9;; esac
+cat <<'EOF'
+{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Recovered."}}}}
+{"jsonrpc":"2.0","id":"3","result":{"stopReason":"end_turn"}}
+{"jsonrpc":"2.0","id":"steer-1","result":{"stopReason":"end_turn"}}
+{"jsonrpc":"2.0","id":"steer-2","result":{"stopReason":"end_turn"}}
+EOF
+cat >/dev/null
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "agy"), []byte(script), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOME", t.TempDir())
+	model := &Model{Kind: config.TypeAGYCLI, ID: "m", Dir: t.TempDir()}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var readyToSend, resultRead, waiting atomic.Bool
+	ready := make(chan struct{}, 2)
+	var sent int
+	var activities []string
+	var reply string
+	err := model.Run(ctx, Turn{
+		Prompt:     "start",
+		SteerReady: ready,
+		Steer: func() string {
+			switch {
+			case sent == 0 && readyToSend.Load():
+				sent++
+				return "JOB_RESULT"
+			case sent == 1 && waiting.Load() && resultRead.Load():
+				sent++
+				return "RESUME"
+			}
+			return ""
+		},
+		Emit: func(e Event) error {
+			switch e.Type {
+			case EventToolResult:
+				readyToSend.Store(true)
+				ready <- struct{}{}
+			case EventActivity:
+				activities = append(activities, e.Activity)
+				if e.Activity == ActivityWaitingAGY && resultRead.Load() {
+					waiting.Store(true)
+					ready <- struct{}{}
+				}
+			case EventText:
+				reply += e.Text
+				if e.Text == "Received." {
+					resultRead.Store(true)
+				}
+			}
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	warning := slices.Index(activities, ActivityWaitingAGY)
+	require.NotEqual(t, -1, warning)
+	require.Contains(t, activities[warning+1:], ActivityThinking)
+	require.NotEmpty(t, reply)
+}
+
 // A message sent while AGY only waits (on one of its own helpers, say) is
 // read by AGY's very next step, so it shows before that step's text instead
 // of one step later, after the answer to it.

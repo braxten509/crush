@@ -735,6 +735,66 @@ func TestQueueBatchInterruptIncludesUnconfirmedNativeSteering(t *testing.T) {
 	}
 }
 
+func TestAGYInterruptSavesUnconfirmedJobResultWithoutResendingIt(t *testing.T) {
+	env := testEnv(t)
+	model := &batchRecordingModel{finishStreamModel: finishStreamModel{text: "done"}, entered: make(chan int, 2)}
+	sa := testSessionAgent(env, model, &finishStreamModel{text: "title"}, "system").(*sessionAgent)
+	sa.isSubAgent = true
+	done := pubsub.NewBroker[notify.RunComplete]()
+	t.Cleanup(done.Shutdown)
+	sa.runComplete = done
+	results := done.Subscribe(t.Context())
+	sess, err := env.sessions.Create(t.Context(), "AGY interrupt")
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	steps := &cliSteps{steerAnyTime: true, a: sa, ctx: ctx, sessionID: sess.ID}
+	sa.steering.Set(sess.ID, steps)
+	sa.activeRequests.Set(sess.ID, &activeCancel{cancel: cancel})
+
+	sent := taskResult{Name: BackgroundProcessName, Status: "completed", Body: "result AGY may have read"}.String()
+	unsent := taskResult{Name: BackgroundProcessName, Status: "completed", Body: "result still in Crush"}.String()
+	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: sent})
+	require.NoError(t, err)
+	sentText := steps.steer()
+	require.True(t, steps.beginSteerDelivery(sentText))
+	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: unsent, RunID: "unsent"})
+	require.NoError(t, err)
+	unsentText := steps.steer()
+	require.NotEmpty(t, unsentText)
+
+	sa.Interrupt(sess.ID)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.False(t, steps.beginSteerDelivery(unsentText), "AGY must not send after the handoff takes ownership")
+	require.Empty(t, steps.takeSteered(sentText), "a late acknowledgment cannot also record the result")
+	sa.steering.Del(sess.ID)
+	sa.activeRequests.Del(sess.ID)
+	batchWaitTurn(t, model, 1)
+	select {
+	case result := <-results:
+		require.Equal(t, "unsent", result.Payload.RunID)
+		require.False(t, result.Payload.Cancelled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the unsent result did not finish")
+	}
+
+	calls := model.snapshot()
+	require.Len(t, calls, 1)
+	input := strings.Join(batchUserTexts(calls[0]), "\n")
+	require.Equal(t, 1, strings.Count(input, unsent))
+	require.NotContains(t, input, sent)
+	messages, err := env.messages.List(t.Context(), sess.ID)
+	require.NoError(t, err)
+	systemMessages := 0
+	for _, msg := range messages {
+		if msg.Role == message.System && strings.Contains(msg.Content().Text, sent) {
+			systemMessages++
+		}
+	}
+	require.Equal(t, 1, systemMessages, "the full result is available for manual resend")
+}
+
 func TestQueueBatchUsesConfiguredChannelReplyTarget(t *testing.T) {
 	reply := &config.MCPChannelReply{MessageParam: "text", User: &config.MCPChannelReplyRoute{Tool: "reply", TargetParam: "target", TargetMeta: "author"}, Group: &config.MCPChannelReplyRoute{Tool: "reply_group", TargetParam: "target", TargetMeta: "room"}}
 	require.True(t, sameQueuedChannelRoute(reply, map[string]string{"author": "same", "timestamp": "1"}, map[string]string{"author": "same", "timestamp": "2"}), "non-routing metadata must not split same-target input")

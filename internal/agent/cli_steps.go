@@ -149,8 +149,9 @@ func (s *cliSteps) takePendingSteered() []SessionAgentCall {
 }
 
 type cliSteered struct {
-	text  string
-	calls []SessionAgentCall
+	text            string
+	calls           []SessionAgentCall
+	deliveryStarted bool
 }
 
 // pendingSteered lists the prompts handed to the CLI but not taken in yet.

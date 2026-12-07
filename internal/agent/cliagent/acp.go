@@ -154,11 +154,15 @@ type acpRun struct {
 	// (see [agyWritingQuiet]); quietGen, under handleMu, drops a stale
 	// firing. quietAfterText says the silence follows text, quietUp that
 	// the timer fired, and quietShown what showQuiet showed since.
-	quiet          *time.Timer
-	quietGen       int
-	quietAfterText bool
-	quietUp        bool
-	quietShown     string
+	quiet            *time.Timer
+	quietGen         int
+	quietAfterText   bool
+	quietUp          bool
+	quietShown       string
+	stallTimer       *time.Timer // guarded by handleMu
+	stallDeadline    time.Time
+	stallShown       bool
+	pendingApprovals atomic.Int32
 
 	// AGY's own helpers (agy_helpers.go): agyLogStart is the size of AGY's
 	// log of the session when the turn began, agyHelpers the watch started
@@ -248,6 +252,7 @@ func runACPWith(ctx context.Context, m *Model, t Turn, name, bin string, args []
 	defer func() {
 		r.handleMu.Lock()
 		r.stopQuiet()
+		r.stopAGYStall()
 		r.handleMu.Unlock()
 	}()
 	defer r.stopAGYHelpers()
@@ -259,7 +264,9 @@ func runACPWith(ctx context.Context, m *Model, t Turn, name, bin string, args []
 		id := strings.Trim(string(msg.ID), `"`)
 
 		if msg.Method != "" && id != "" {
-			go acpRequest(ctx, m, r.t, p, msg, r.terms)
+			if err := r.handleRequest(msg); err != nil {
+				return err
+			}
 			continue
 		}
 
@@ -283,6 +290,21 @@ func runACPWith(ctx context.Context, m *Model, t Turn, name, bin string, args []
 		return ErrResume
 	}
 	return exitError(name, p)
+}
+
+func (r *acpRun) handleRequest(msg rpcMessage) error {
+	if r.name != "agy" || msg.Method != "session/request_permission" {
+		go acpRequest(r.ctx, r.m, r.t, r.p, msg, r.terms)
+		return nil
+	}
+	r.pendingApprovals.Add(1)
+	go func() {
+		defer r.pendingApprovals.Add(-1)
+		acpRequest(r.ctx, r.m, r.t, r.p, msg, r.terms)
+	}()
+	r.handleMu.Lock()
+	defer r.handleMu.Unlock()
+	return r.noteAGYProgress()
 }
 
 // handleLine handles one message from the agent other than its requests.
@@ -356,6 +378,9 @@ func (r *acpRun) pollSteer() func() {
 func (r *acpRun) steerPrompt(text, prompt string) bool {
 	if r.name != "agy" && !r.toolRunning.Load() {
 		return false
+	}
+	if r.name == "agy" && r.t.BeginSteerDelivery != nil && !r.t.BeginSteerDelivery(text) {
+		return true // The queue handoff owns it now.
 	}
 	r.steerMu.Lock()
 	r.steerN++
@@ -528,6 +553,9 @@ func (r *acpRun) handleSteerResponse(id string, msg rpcMessage) (done bool, err 
 		return true, err
 	}
 	if r.name == "agy" {
+		if err := r.noteAGYProgress(); err != nil {
+			return true, err
+		}
 		// A message AGY took in runs as the rest of the turn, so its
 		// failure (out of usage, say) is the turn's.
 		if msg.Error != nil {
@@ -667,8 +695,14 @@ func (r *acpRun) handleResponse(id string, msg rpcMessage) (done bool, err error
 		r.prompts++
 		r.steerMu.Unlock()
 		r.prompted.Store(true)
+		if r.name == "agy" {
+			return false, r.noteAGYProgress()
+		}
 	case acpPromptID:
 		if r.name == "agy" {
+			if err := r.noteAGYProgress(); err != nil {
+				return true, err
+			}
 			if err := r.emitPromptMarker(); err != nil {
 				return true, err
 			}
@@ -712,6 +746,14 @@ func (r *acpRun) handleUpdate(msg rpcMessage) error {
 	}
 	_ = json.Unmarshal(msg.Params, &params)
 	r.lastUpdate = time.Now()
+	if r.name == "agy" && r.prompted.Load() {
+		switch params.Update.SessionUpdate {
+		case "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan", "usage_update":
+			if err := r.noteAGYProgress(); err != nil {
+				return err
+			}
+		}
+	}
 	if r.name == "agy" && params.Update.SessionUpdate == "agent_message_chunk" {
 		if text := acpText(params.Update.Content); text != "" {
 			if warning, ok := agyTurnWarning(text); ok {

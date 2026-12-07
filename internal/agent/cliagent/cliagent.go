@@ -85,6 +85,9 @@ const ActivityThinking = "thinking"
 // ActivityWaitingHelper says the agent waits on one of its own helpers.
 const ActivityWaitingHelper = "waiting_subagent"
 
+// ActivityWaitingAGY means AGY has stopped sending progress.
+const ActivityWaitingAGY = "waiting_agy"
+
 // TextBreak is sent as text when a new text block starts. It separates two
 // of the model's messages that land in one step and is dropped otherwise.
 const TextBreak = "\n\n"
@@ -158,6 +161,11 @@ type Turn struct {
 	Steer func() string
 	// SteerInput preserves images for drivers with native multimodal steering.
 	SteerInput func() (string, []message.Attachment)
+	// BeginSteerDelivery claims an AGY prompt immediately before writing it
+	// to the process. An interrupt may already have taken it back.
+	BeginSteerDelivery func(text string) bool
+	// WaitingForInput reports an open form that Crush manages for AGY.
+	WaitingForInput func() bool
 	// SteerReady wakes the driver as soon as a prompt is queued. Polling
 	// remains a fallback for prompts queued before the driver starts.
 	SteerReady <-chan struct{}

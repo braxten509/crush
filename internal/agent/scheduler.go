@@ -644,7 +644,9 @@ func (s *sessionScheduler) InterruptTurn(sessionID string) string {
 	if _, transitioning := s.handoffs.Get(sessionID); transitioning {
 		return turnID
 	}
-	s.startQueueHandoffLocked(sessionID, true)
+	if !s.startQueueHandoffLocked(sessionID, true) {
+		return ""
+	}
 	return turnID
 }
 

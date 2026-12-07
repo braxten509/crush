@@ -398,8 +398,8 @@ export function toolActivity(name) {
 
 const RETRY = { rate_limited: "Rate limited — waiting to retry", retrying: "Waiting to retry" };
 // What an agent CLI's silence means, when Crush can tell (cliagent.ActivityWriting,
-// cliagent.ActivityWaitingHelper).
-const QUIET = { writing: "Writing command", waiting_subagent: "Waiting for subagent" };
+// cliagent.ActivityWaitingHelper, cliagent.ActivityWaitingAGY).
+const QUIET = { writing: "Writing command", waiting_subagent: "Waiting for subagent", waiting_agy: "Waiting for AGY" };
 const RESPONDING_MS = 5000;
 
 // activityStatus (assistant_render.go:176-196) for a step that is spinning.
@@ -835,13 +835,18 @@ export function buildTimeline(input, state = createTimelineState()) {
         const m = tail.m;
         if (compacting(m)) words = "Compacting conversation";
         else if (reasonOf(m) === "canceled") words = "";
+        else if (m.activity === "waiting_agy") words = QUIET.waiting_agy;
         else if (!finished(m) && toolCallsOf(m).length === 0) words = RETRY[m.activity] ?? QUIET[m.activity] ?? "Thinking";
         else words = compactingEarlier ? "Compacting conversation" : "Thinking";
       } else {
         const st = calls[calls.length - 1].status;
+        // A background command adds a tool row of its own without a
+        // provider or activity. The model's state lives on its own step.
+        const model = e.children.findLast(({ m }) => m.provider || m.activity)?.m;
         if (st === "cancelled") words = "";
         else if (st === "permission") words = "Waiting for approval";
         else if (st === "running" || st === "pending") words = toolActivity(tail.call.name ?? "");
+        else if (model?.activity === "waiting_agy" && !isErrorLike(model) && reasonOf(model) !== "canceled") words = QUIET.waiting_agy;
         else words = compactingEarlier ? "Compacting conversation" : "Thinking";
       }
     }

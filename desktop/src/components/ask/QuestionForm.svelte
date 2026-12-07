@@ -521,7 +521,17 @@
                 {#if picture.videos && !(picture.choice.image && !picture.choice.video)}
                   <ChoiceVideo path={picture.choice.video ?? ""} shown={i === active} />
                 {:else}
-                  <Picture path={picture.choice.image} />
+                  {@const choiceId = picture.choice.id ?? ""}
+                  <Picture
+                    path={picture.choice.image}
+                    markedSrc={choiceId ? (st.images[choiceId]?.url ?? "") : ""}
+                    onMark={choiceId
+                      ? (baked) => {
+                          states[i].images[choiceId] = baked;
+                          if (answers[i]) answers[i] = respond(items[i], states[i]);
+                        }
+                      : null}
+                  />
                 {/if}
               </div>
             {/if}

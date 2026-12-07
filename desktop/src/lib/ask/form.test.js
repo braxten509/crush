@@ -34,6 +34,16 @@ describe("respond", () => {
     expect(respond(free, { ...initialState(free), text: "   " })).toBeNull();
     expect(respond(free, { ...initialState(free), text: " ok " }).fill_in_text).toBe("ok");
   });
+
+  it("sends marked-up choice images without preview URLs", () => {
+    const st = {
+      ...initialState(single),
+      images: { a: { mime: "image/png", base64: "iVBORw0=", url: "data:image/png;base64,iVBORw0=" } },
+    };
+    const resp = respond(single, st);
+    expect(resp.annotated_images).toEqual({ a: { mime_type: "image/png", data: "iVBORw0=" } });
+    expect(isAnswered({ selected_ids: [], fill_in_text: "", annotated_images: resp.annotated_images })).toBe(true);
+  });
 });
 
 describe("answerBody", () => {

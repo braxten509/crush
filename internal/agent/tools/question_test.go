@@ -2,6 +2,8 @@ package tools
 
 import (
 	"encoding/json"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/question"
@@ -73,4 +75,24 @@ func TestFormatAnswer_Skipped(t *testing.T) {
 	resp, err := formatAnswer(&answer, question.TypeFreeText)
 	require.NoError(t, err)
 	require.Equal(t, "User skipped this question", resp.Content)
+}
+
+func TestFormatAnswer_AnnotatedImagesSavedToDisk(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	raw := []byte("fake-png-bytes")
+	answer := question.Answer{
+		SelectedIDs: []string{"a"},
+		AnnotatedImages: map[string]question.AnnotatedImage{
+			"a": {MIMEType: "image/png", Data: raw},
+		},
+	}
+	resp, err := formatAnswer(&answer, question.TypeSingleChoice)
+	require.NoError(t, err)
+	require.Contains(t, resp.Content, "Annotated images")
+	_, after, ok := strings.Cut(resp.Content, "- [a]: ")
+	require.True(t, ok)
+	savedPath := strings.TrimSpace(strings.Split(after, "\n")[0])
+	got, err := os.ReadFile(savedPath)
+	require.NoError(t, err)
+	require.Equal(t, raw, got)
 }

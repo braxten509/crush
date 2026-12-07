@@ -35,10 +35,22 @@ export function initialState(item) {
     custom: "", // "Something else?"
     text: "", // free text
     notes: {}, // choice id (or the question id) → note
+    images: {}, // choice id → { mime, base64, url } marked-up picture
   };
 }
 
-const withNotes = (resp, st) => (Object.keys(st.notes).length > 0 ? { ...resp, notes: { ...st.notes } } : resp);
+function withExtras(resp, st) {
+  let out = resp;
+  if (Object.keys(st.notes ?? {}).length > 0) out = { ...out, notes: { ...st.notes } };
+  const marked = Object.entries(st.images ?? {}).filter(([, img]) => img?.base64);
+  if (marked.length > 0) {
+    out = {
+      ...out,
+      annotated_images: Object.fromEntries(marked.map(([id, img]) => [id, { mime_type: img.mime || "image/png", data: img.base64 }])),
+    };
+  }
+  return out;
+}
 
 // question.Answer for the item as its state stands (single.go:113-126,
 // multi.go:139-155, yesno.go:110-120, freetext.go:99-104).
@@ -47,19 +59,19 @@ export function respond(item, st, { yes = null } = {}) {
   const choices = item.choices ?? [];
   switch (typeOf(item)) {
     case "yes_no":
-      return withNotes({ ...base, yes: yes ?? !st.no }, st);
+      return withExtras({ ...base, yes: yes ?? !st.no }, st);
     case "single_choice": {
       const resp = { ...base };
       if (st.cursor < choices.length && choices.length > 0) resp.selected_ids = [choices[st.cursor].id];
       const custom = st.custom.trim();
       if (custom) resp.fill_in_text = custom;
-      return withNotes(resp, st);
+      return withExtras(resp, st);
     }
     case "multi_choice": {
       const resp = { ...base, selected_ids: choices.filter((_, i) => st.picked[i]).map((c) => c.id) };
       const custom = st.custom.trim();
       if (custom) resp.fill_in_text = custom;
-      return withNotes(resp, st);
+      return withExtras(resp, st);
     }
     default: {
       const text = st.text.trim();
@@ -70,7 +82,12 @@ export function respond(item, st, { yes = null } = {}) {
 
 // isAnswered (form.go:221-233).
 export function isAnswered(resp) {
-  return Boolean(resp) && (resp.selected_ids.length > 0 || resp.fill_in_text !== "" || typeof resp.yes === "boolean");
+  return Boolean(resp) && (
+    resp.selected_ids.length > 0 ||
+    resp.fill_in_text !== "" ||
+    typeof resp.yes === "boolean" ||
+    Object.keys(resp.annotated_images ?? {}).length > 0
+  );
 }
 
 // The QuestionAnswer body (form.go:411-432): one response per question, an
@@ -95,5 +112,7 @@ export function summaryLine(item, resp, secureStatus = "") {
   if (typeof resp.yes === "boolean") return `${label}: ${resp.yes ? "Yes" : "No"}`;
   const names = resp.selected_ids.map((id) => item.choices?.find((c) => c.id === id)?.label ?? id);
   if (resp.fill_in_text) names.push(resp.fill_in_text);
+  const marked = Object.keys(resp.annotated_images ?? {}).length;
+  if (marked > 0) names.push(marked === 1 ? "(1 annotated image)" : `(${marked} annotated images)`);
   return `${label}: ${names.join(", ")}`;
 }

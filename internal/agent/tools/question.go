@@ -2,10 +2,15 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"charm.land/fantasy"
@@ -161,6 +166,34 @@ func convertChoices(in []QuestionChoice) []question.Choice {
 	return out
 }
 
+// SaveAnnotatedImage writes a marked-up choice picture to Crush's attachment
+// cache so both native models and CLI agents can read it by path.
+func SaveAnnotatedImage(img question.AnnotatedImage) (string, error) {
+	if len(img.Data) == 0 {
+		return "", errors.New("annotated image is empty")
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("annotated image cache: %w", err)
+	}
+	dir := filepath.Join(cache, "crush", "attachments")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("annotated image cache: %w", err)
+	}
+	ext := ".png"
+	switch strings.ToLower(strings.TrimSpace(img.MIMEType)) {
+	case "image/jpeg", "image/jpg":
+		ext = ".jpg"
+	case "image/webp":
+		ext = ".webp"
+	}
+	path := filepath.Join(dir, fmt.Sprintf("%x%s", sha256.Sum256(img.Data), ext))
+	if err := os.WriteFile(path, img.Data, 0o600); err != nil {
+		return "", fmt.Errorf("saving annotated image: %w", err)
+	}
+	return path, nil
+}
+
 // formatAnswers converts answers into a tool response string for the LLM.
 func formatAnswers(answers []question.Answer, questions []question.Question) (fantasy.ToolResponse, error) {
 	var b strings.Builder
@@ -200,17 +233,38 @@ func formatAnswer(answer *question.Answer, _ question.Type) (fantasy.ToolRespons
 			parts = append(parts, fmt.Sprintf("User provided: %s", answer.FillInText))
 		}
 		b.WriteString(strings.Join(parts, "\n"))
+	case len(answer.AnnotatedImages) > 0:
+		b.WriteString("User annotated choice image(s)")
 	default:
 		b.WriteString("User skipped this question")
 	}
 
 	if len(answer.Notes) > 0 {
 		b.WriteString("\n\nNotes:")
-		for key, note := range answer.Notes {
+		for _, key := range slices.Sorted(maps.Keys(answer.Notes)) {
+			note := answer.Notes[key]
 			if key == "_question" {
 				fmt.Fprintf(&b, "\n- %s", note)
 			} else {
 				fmt.Fprintf(&b, "\n- [%s]: %s", key, note)
+			}
+		}
+	}
+
+	if len(answer.AnnotatedImages) > 0 {
+		var saved []string
+		for _, key := range slices.Sorted(maps.Keys(answer.AnnotatedImages)) {
+			path, err := SaveAnnotatedImage(answer.AnnotatedImages[key])
+			if err != nil {
+				continue
+			}
+			saved = append(saved, fmt.Sprintf("- [%s]: %s", key, path))
+		}
+		if len(saved) > 0 {
+			b.WriteString("\n\nAnnotated images (open with your file-reading tool to see the user's markings):")
+			for _, line := range saved {
+				b.WriteString("\n")
+				b.WriteString(line)
 			}
 		}
 	}

@@ -343,13 +343,20 @@ type QuestionCancel struct {
 	BatchRequestID string `json:"batch_request_id,omitempty"`
 }
 
+// AnnotatedImage is a choice picture marked up in the question form.
+type AnnotatedImage struct {
+	MIMEType string `json:"mime_type"`
+	Data     []byte `json:"data"`
+}
+
 // QuestionResponse is a single answer within a batch response.
 type QuestionResponse struct {
-	QuestionID  string            `json:"request_id"`
-	SelectedIDs []string          `json:"selected_ids,omitempty"`
-	FillInText  string            `json:"fill_in_text,omitempty"`
-	Yes         *bool             `json:"yes,omitempty"`
-	Notes       map[string]string `json:"notes,omitempty"`
+	QuestionID      string                    `json:"request_id"`
+	SelectedIDs     []string                  `json:"selected_ids,omitempty"`
+	FillInText      string                    `json:"fill_in_text,omitempty"`
+	Yes             *bool                     `json:"yes,omitempty"`
+	Notes           map[string]string         `json:"notes,omitempty"`
+	AnnotatedImages map[string]AnnotatedImage `json:"annotated_images,omitempty"`
 }
 
 // QuestionAnswerResponse is the server's response to a

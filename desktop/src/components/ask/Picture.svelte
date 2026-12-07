@@ -11,10 +11,11 @@
   const MAX_BYTES = 20 * 1024 * 1024;
   const cache = new Map(); // path → data URL | null (can't be opened), for the form's life
 
-  let { path = "" } = $props();
+  let { path = "", markedSrc = "", onMark = null } = $props();
 
   let src = $state(null);
   let failed = $state(false);
+  const displaySrc = $derived(markedSrc || src);
 
   $effect(() => {
     const wanted = path;
@@ -52,11 +53,20 @@
     <p>No picture for this choice.</p>
   {:else if failed}
     <p>This picture can't be opened.</p>
-  {:else if !src}
+  {:else if !displaySrc}
     <p>Loading the picture…</p>
   {:else}
-    <button type="button" tabindex="-1" onclick={() => openViewer({ path, name: path.split("/").pop() })}>
-      <img {src} alt={path.split("/").pop()} />
+    <button
+      type="button"
+      tabindex="-1"
+      onclick={() =>
+        openViewer({
+          src: displaySrc,
+          name: path.split("/").pop(),
+          ...(onMark ? { onMark } : {}),
+        })}
+    >
+      <img src={displaySrc} alt={path.split("/").pop()} />
     </button>
   {/if}
 </div>

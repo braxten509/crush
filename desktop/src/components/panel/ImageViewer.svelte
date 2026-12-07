@@ -55,7 +55,7 @@
   const open = $derived(Boolean(pic));
   const zoomed = $derived(zoom > 1 && base.width > 0);
   const movable = $derived(!viewing.fit || zoomed);
-  const markable = $derived(Boolean(pic?.attachment));
+  const markable = $derived(Boolean(pic?.attachment || pic?.onMark));
   const name = $derived(pictureName(pic));
   const size = $derived(pictureSize(natural.width, natural.height, bytes));
   const ratio = () => globalThis.devicePixelRatio || 1;
@@ -79,13 +79,20 @@
     tool = null;
     lines = [];
     draft = null;
-    // Closing (or another picture) puts the lines into the attachment.
+    // Closing (or another picture) puts the lines into the attachment or caller callback.
     const attachment = pic?.attachment;
+    const onMark = pic?.onMark;
     const keep = () => {
-      if (!attachment) return;
+      if (!attachment && !onMark) return;
       const drawn = untrack(() => $state.snapshot(lines));
+      const pending = untrack(() => draft);
+      if (pending?.text?.trim()) drawn.push({ text: pending.text.trim(), x: pending.x, y: pending.y });
       const from = untrack(() => src);
-      if (drawn.length && from) bakeMarks(from, drawn).then((baked) => markAttachment(attachment, baked), () => {});
+      if (!drawn.length || !from) return;
+      bakeMarks(from, drawn).then((baked) => {
+        if (attachment) markAttachment(attachment, baked);
+        if (onMark) onMark(baked);
+      }, () => {});
     };
     if (!pic) {
       viewing.state = "idle";

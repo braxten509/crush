@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -107,6 +109,7 @@ func (h *taskHub) ask(req TaskRequest) error {
 		delete(h.asking, req.Session)
 		h.mu.Unlock()
 		status, out := AskAnswered, ""
+		var attachments []message.Attachment
 		switch {
 		case errors.Is(err, question.ErrCancelled):
 			status, out = AskCancelled, "The user closed the questions without answering."
@@ -117,6 +120,7 @@ func (h *taskHub) ask(req TaskRequest) error {
 			status, out = string(TaskFailed), "Error: "+err.Error()
 		default:
 			out = formatAskAnswers(answers, r.Questions)
+			attachments = collectAskAttachments(answers, r.Questions)
 		}
 		if form != nil {
 			out = strings.TrimSpace(out + "\n\n" + secureEntryStatuses(r.Questions, statuses))
@@ -128,8 +132,12 @@ func (h *taskHub) ask(req TaskRequest) error {
 		defer accept.Close()
 		// Publish the sanitized result as soon as the form closes. Its turn
 		// takes this same message after setup, including when queued.
+		parts := []message.ContentPart{message.TextContent{Text: msg, PendingQuestion: true}}
+		for _, att := range attachments {
+			parts = append(parts, message.BinaryContent{Path: att.FilePath, MIMEType: att.MimeType, Data: att.Content})
+		}
 		saved, saveErr := h.c.messages.Create(waitCtx, req.Session, message.CreateMessageParams{
-			Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: msg, PendingQuestion: true}},
+			Role: message.User, Parts: parts,
 		})
 		if saveErr != nil {
 			slog.Warn("Could not record the form result before delivery", "error", saveErr)
@@ -139,7 +147,7 @@ func (h *taskHub) ask(req TaskRequest) error {
 		// The chat must hear the outcome even when the turn that opened the
 		// form has ended: by the time the user answers, ctx is gone, and
 		// RunAccepted would drop the answer with it.
-		if _, err := h.c.RunAccepted(waitCtx, accept, req.Session, msg); err != nil {
+		if _, err := h.c.RunAccepted(waitCtx, accept, req.Session, msg, attachments...); err != nil {
 			slog.Error("Failed to hand answers to their session", "error", err)
 		}
 	}()
@@ -249,6 +257,38 @@ func formatAskAnswers(answers []question.Answer, questions []question.Question) 
 		return ""
 	}
 	return tools.FormatAnswers(ordinaryAnswers, ordinary)
+}
+
+// collectAskAttachments saves any choice pictures the user marked up in the
+// question form and returns them as message attachments so native models and
+// CLI agents receive the annotated images alongside the answer text.
+func collectAskAttachments(answers []question.Answer, questions []question.Question) []message.Attachment {
+	var out []message.Attachment
+	for _, q := range questions {
+		if q.Type == question.TypeSecureEntry {
+			continue
+		}
+		i := slices.IndexFunc(answers, func(a question.Answer) bool { return a.QuestionID == q.ID })
+		if i < 0 || len(answers[i].AnnotatedImages) == 0 {
+			continue
+		}
+		for _, choiceID := range slices.Sorted(maps.Keys(answers[i].AnnotatedImages)) {
+			img := answers[i].AnnotatedImages[choiceID]
+			path, err := tools.SaveAnnotatedImage(img)
+			if err != nil {
+				slog.Warn("Could not save annotated choice image", "choice", choiceID, "error", err)
+				continue
+			}
+			mime := cmp.Or(strings.TrimSpace(img.MIMEType), "image/png")
+			out = append(out, message.Attachment{
+				FilePath: path,
+				FileName: filepath.Base(path),
+				MimeType: mime,
+				Content:  img.Data,
+			})
+		}
+	}
+	return out
 }
 
 // secureEntryStatuses reports each secure question as saved or cancelled,

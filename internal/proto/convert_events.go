@@ -159,12 +159,20 @@ func QuestionsToDomain(qs []QuestionItem) []question.Question {
 func QuestionAnswerFromDomain(responses []question.Answer) QuestionAnswer {
 	out := QuestionAnswer{Responses: make([]QuestionResponse, len(responses))}
 	for i, r := range responses {
+		var annotated map[string]AnnotatedImage
+		if len(r.AnnotatedImages) > 0 {
+			annotated = make(map[string]AnnotatedImage, len(r.AnnotatedImages))
+			for id, img := range r.AnnotatedImages {
+				annotated[id] = AnnotatedImage{MIMEType: img.MIMEType, Data: img.Data}
+			}
+		}
 		out.Responses[i] = QuestionResponse{
-			QuestionID:  r.QuestionID,
-			SelectedIDs: r.SelectedIDs,
-			FillInText:  r.FillInText,
-			Yes:         r.Yes,
-			Notes:       r.Notes,
+			QuestionID:      r.QuestionID,
+			SelectedIDs:     r.SelectedIDs,
+			FillInText:      r.FillInText,
+			Yes:             r.Yes,
+			Notes:           r.Notes,
+			AnnotatedImages: annotated,
 		}
 	}
 	return out
@@ -175,12 +183,20 @@ func QuestionAnswerFromDomain(responses []question.Answer) QuestionAnswer {
 func QuestionAnswerToDomain(req QuestionAnswer) []question.Answer {
 	out := make([]question.Answer, len(req.Responses))
 	for i, r := range req.Responses {
+		var annotated map[string]question.AnnotatedImage
+		if len(r.AnnotatedImages) > 0 {
+			annotated = make(map[string]question.AnnotatedImage, len(r.AnnotatedImages))
+			for id, img := range r.AnnotatedImages {
+				annotated[id] = question.AnnotatedImage{MIMEType: img.MIMEType, Data: img.Data}
+			}
+		}
 		out[i] = question.Answer{
-			QuestionID:  r.QuestionID,
-			SelectedIDs: r.SelectedIDs,
-			FillInText:  r.FillInText,
-			Yes:         r.Yes,
-			Notes:       r.Notes,
+			QuestionID:      r.QuestionID,
+			SelectedIDs:     r.SelectedIDs,
+			FillInText:      r.FillInText,
+			Yes:             r.Yes,
+			Notes:           r.Notes,
+			AnnotatedImages: annotated,
 		}
 	}
 	return out

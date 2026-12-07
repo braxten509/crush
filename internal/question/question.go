@@ -69,13 +69,20 @@ type Question struct {
 	Selected []string `json:"selected,omitempty"`
 }
 
+// AnnotatedImage carries a choice picture the user marked up in the question form.
+type AnnotatedImage struct {
+	MIMEType string `json:"mime_type"`
+	Data     []byte `json:"data"`
+}
+
 // Answer carries the user's response to a single Question.
 type Answer struct {
-	QuestionID  string            `json:"question_id"`
-	SelectedIDs []string          `json:"selected_ids,omitempty"`
-	FillInText  string            `json:"fill_in_text,omitempty"`
-	Yes         *bool             `json:"yes,omitempty"`
-	Notes       map[string]string `json:"notes,omitempty"`
+	QuestionID      string                    `json:"question_id"`
+	SelectedIDs     []string                  `json:"selected_ids,omitempty"`
+	FillInText      string                    `json:"fill_in_text,omitempty"`
+	Yes             *bool                     `json:"yes,omitempty"`
+	Notes           map[string]string         `json:"notes,omitempty"`
+	AnnotatedImages map[string]AnnotatedImage `json:"annotated_images,omitempty"`
 }
 
 // HasNotes reports whether any notes were attached.

@@ -134,7 +134,14 @@ func TestQuestionRoundTrip(t *testing.T) {
 	require.Equal(t, req, QuestionRequestToDomain(overTheWire(t, QuestionRequestFromDomain(req))))
 
 	yes := true
-	answers := []question.Answer{{QuestionID: "q", SelectedIDs: []string{"a"}, FillInText: "x", Yes: &yes, Notes: map[string]string{"a": "n"}}}
+	answers := []question.Answer{{
+		QuestionID:      "q",
+		SelectedIDs:     []string{"a"},
+		FillInText:      "x",
+		Yes:             &yes,
+		Notes:           map[string]string{"a": "n"},
+		AnnotatedImages: map[string]question.AnnotatedImage{"a": {MIMEType: "image/png", Data: []byte("png-bytes")}},
+	}}
 	require.Equal(t, answers, QuestionAnswerToDomain(overTheWire(t, QuestionAnswerFromDomain(answers))))
 }
 

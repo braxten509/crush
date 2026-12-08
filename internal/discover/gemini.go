@@ -257,7 +257,7 @@ func geminiCatwalkModel(id string, entry geminiModel, known map[string]catwalk.M
 		model.Name = cmp.Or(model.Name, entry.DisplayName, id)
 		model.ContextWindow = cmp.Or(model.ContextWindow, entry.InputTokenLimit)
 		model.DefaultMaxTokens = cmp.Or(model.DefaultMaxTokens, entry.OutputTokenLimit)
-		return model
+		return withGemini4XHigh(id, model)
 	}
 	model := catwalk.Model{
 		ID:               id,
@@ -271,5 +271,18 @@ func geminiCatwalkModel(id string, entry geminiModel, known map[string]catwalk.M
 		model.Reasoning.EffortLevels = catwalk.NewEffortLevels(geminiThinkingLevels...)
 		model.Reasoning.DefaultEffortLevel = "medium"
 	}
+	return withGemini4XHigh(id, model)
+}
+
+// withGemini4XHigh adds the xhigh thinking level to Gemini 4 models with
+// thinking levels. Google's listing doesn't say which models take it (Neon
+// does; Carbon and Argon refuse it with a 400), and the owner chose to offer
+// it on every Gemini 4 model (2026-12-08).
+func withGemini4XHigh(id string, model catwalk.Model) catwalk.Model {
+	levels := model.ReasoningEffortLevels()
+	if !strings.HasPrefix(id, "gemini-4") || len(levels) == 0 || slices.Contains(levels, "xhigh") {
+		return model
+	}
+	model.Reasoning.EffortLevels = append(slices.Clone(model.Reasoning.EffortLevels), catwalk.NewEffortLevels("xhigh")...)
 	return model
 }

@@ -246,6 +246,18 @@ func fallbackKind(cfg *config.Config, provider string) catwalk.Type {
 	return catwalk.Type(provider)
 }
 
+func (c *coordinator) fallbackUseCredits() bool {
+	if cfg := c.cfg.Config(); cfg != nil && cfg.Options != nil {
+		if cfg.Options.FallbackUseCredits != nil {
+			return *cfg.Options.FallbackUseCredits
+		}
+		if cfg.Options.Fallback != nil && cfg.Options.Fallback.UseCredits != nil {
+			return *cfg.Options.Fallback.UseCredits
+		}
+	}
+	return true
+}
+
 // fallbackReadings reads accounts from the usage store, for a model: the
 // limits the account shares and the model's own. The accounts and models
 // that ran out, and the accounts this decision skipped, count as full.
@@ -279,15 +291,7 @@ func (c *coordinator) fallbackReadings(now time.Time, skip map[fallback.Account]
 				r.OpenAt = l.ResetsAt
 			}
 		}
-		useCredits := true
-		if cfg := c.cfg.Config(); cfg != nil && cfg.Options != nil {
-			if cfg.Options.FallbackUseCredits != nil {
-				useCredits = *cfg.Options.FallbackUseCredits
-			} else if cfg.Options.Fallback != nil && cfg.Options.Fallback.UseCredits != nil {
-				useCredits = *cfg.Options.Fallback.UseCredits
-			}
-		}
-		if r.Used >= 100 && moveAt <= 0 && useCredits && cliagent.HasCredits(a.Kind, a.ID) {
+		if r.Used >= 100 && moveAt <= 0 && c.fallbackUseCredits() && cliagent.HasCredits(a.Kind, a.ID) {
 			r.Used = 99
 			r.OpenAt = time.Time{}
 			unknownReset = false

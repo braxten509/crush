@@ -552,6 +552,13 @@ type sharedLimitsError string
 
 func (e sharedLimitsError) Error() string { return string(e) }
 
+func (e sharedLimitsError) Is(target error) bool {
+	if target == nil || string(e) != target.Error() {
+		return false
+	}
+	return target == ErrAGYNoLimits || target == ErrAGYSignedOut || target == ErrNoUsageSource
+}
+
 // readLimits is one reading of k and when it was taken: another engine's
 // fresh one when there is one, else fetch's own, which is then shared. Only
 // one engine at a time asks for k; the others wait for its reading.

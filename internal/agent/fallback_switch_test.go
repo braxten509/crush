@@ -881,3 +881,59 @@ func TestFallbackCodexCreditsToggle(t *testing.T) {
 	c3.fallbackOnOut(t.Context(), sid3, errOut)
 	require.Equal(t, "", chatModelOf(t, c3, sid3).Account)
 }
+
+func TestFallbackAGYPaidCreditsToggle(t *testing.T) {
+	setupAGY := func(t *testing.T, agy7Err error) (*coordinator, string) {
+		t.Helper()
+		blocks := []config.FallbackBlock{
+			useBlock(config.TypeAGYCLI, "", "gemini-4-neon-high"),
+			useBlock(config.TypeAGYCLI, "agy-7", "gemini-4-neon-high"),
+		}
+		c, sid := fallbackCoordinator(t, blocks, map[string]float64{}, nil)
+		cfg := c.cfg.Config()
+		cfg.Providers.Set(string(config.TypeAGYCLI), config.ProviderConfig{
+			ID:     string(config.TypeAGYCLI),
+			Name:   string(config.TypeAGYCLI),
+			Type:   config.TypeAGYCLI,
+			Models: []catwalk.Model{{ID: "gemini-4-neon-high", Name: "Gemini 4 Neon (High)"}},
+		})
+		cfg.Options.Accounts = append(cfg.Options.Accounts, config.Account{ID: "agy-7", Kind: config.TypeAGYCLI, Name: "fluteandfriends"})
+		setChatModel(t, c, sid, config.SelectedModel{
+			Provider: string(config.TypeAGYCLI),
+			Model:    "gemini-4-neon-high",
+		})
+		t.Cleanup(cliagent.SetLimitFetchersForTest(map[catwalk.Type]func(context.Context) ([]cliagent.Limit, error){
+			config.TypeAGYCLI: func(ctx context.Context) ([]cliagent.Limit, error) {
+				if cliagent.LimitAccount(ctx) == "agy-7" {
+					return nil, agy7Err
+				}
+				return []cliagent.Limit{{Name: "5h", Used: 100, ResetsAt: time.Now().Add(time.Hour), Model: "Gemini"}}, nil
+			},
+		}))
+		cliagent.StoreAccountLimits(config.TypeAGYCLI, "", []cliagent.Limit{{Name: "5h", Used: 100, ResetsAt: time.Now().Add(time.Hour), Model: "Gemini"}}, -1)
+		return c, sid
+	}
+
+	// Default (paid credits allowed): switches to the no-limits AGY account.
+	c, sid := setupAGY(t, cliagent.ErrAGYNoLimits)
+	require.True(t, c.fallbackOnOut(t.Context(), sid, errOut))
+	require.Equal(t, "agy-7", chatModelOf(t, c, sid).Account)
+
+	// Per-run override off (Bug Bench default): skips the paid-credits AGY account.
+	off := false
+	c2, sid2 := setupAGY(t, cliagent.ErrAGYNoLimits)
+	c2.cfg.Config().Options.FallbackUseCredits = &off
+	c2.fallbackOnOut(t.Context(), sid2, errOut)
+	require.Equal(t, "", chatModelOf(t, c2, sid2).Account)
+
+	// Global FallbackOrder toggle off (Crush Settings): skips it too.
+	c3, sid3 := setupAGY(t, cliagent.ErrAGYNoLimits)
+	c3.cfg.Config().Options.Fallback.UseCredits = &off
+	c3.fallbackOnOut(t.Context(), sid3, errOut)
+	require.Equal(t, "", chatModelOf(t, c3, sid3).Account)
+
+	// Real usage-read failure (not ErrAGYNoLimits): still skipped even with credits on.
+	c4, sid4 := setupAGY(t, errors.New("network timeout"))
+	c4.fallbackOnOut(t.Context(), sid4, errOut)
+	require.Equal(t, "", chatModelOf(t, c4, sid4).Account)
+}

@@ -144,6 +144,22 @@ func TestAGYUsageGroupsReachTheirModelsMeters(t *testing.T) {
 func TestAGYUsageAnsweredByAModelIsNoReading(t *testing.T) {
 	limits, turns, err := agyUsage([]byte(`{"status":"SUCCESS","response":"I can't show usage.","num_turns":1}`))
 	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrAGYNoLimits)
 	require.Empty(t, limits)
 	require.Equal(t, 1, turns)
+}
+
+// A paid-credits AGY account answers /usage cleanly with no quota groups:
+// agyUsage returns ErrAGYNoLimits, and shared-cache reads preserve that sentinel.
+func TestAGYUsageNoLimitsReturnsSentinel(t *testing.T) {
+	limits, turns, err := agyUsage([]byte(`{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[]}}}`))
+	require.ErrorIs(t, err, ErrAGYNoLimits)
+	require.Empty(t, limits)
+	require.Zero(t, turns)
+	require.ErrorIs(t, sharedLimitsError(err.Error()), ErrAGYNoLimits)
+
+	// A report with quota buckets that are all missing remaining_fraction is unreadable, not paid-credits.
+	_, _, err = agyUsage([]byte(`{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini","buckets":[{"window":"5h"}]}]}}}`))
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrAGYNoLimits)
 }

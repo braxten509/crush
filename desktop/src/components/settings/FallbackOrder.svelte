@@ -363,10 +363,10 @@
   </div>
   <p class="quiet">For models and accounts without a fallback list, try other accounts on the same provider.</p>
   <div class="row head">
-    <span class="name">Use Codex credits</span>
-    <button type="button" class="switch" role="switch" aria-checked={fallback.order.use_credits !== false} aria-label="Use Codex credits" onclick={() => saveOrder({ ...fallback.order, use_credits: fallback.order.use_credits === false })}></button>
+    <span class="name">Use paid credits</span>
+    <button type="button" class="switch" role="switch" aria-checked={fallback.order.use_credits !== false} aria-label="Use paid credits" onclick={() => saveOrder({ ...fallback.order, use_credits: fallback.order.use_credits === false })}></button>
   </div>
-  <p class="quiet">Keep using a Codex account on its credits when its 5-hour or weekly bar hits 100%.</p>
+  <p class="quiet">Allow fallback to use Codex credits when a bar hits 100%, and paid-credits AGY accounts that do not show usage bars.</p>
   {#if fallback.error}<p class="error" role="alert">{fallback.error}</p>{/if}
 
   <div class="lists">

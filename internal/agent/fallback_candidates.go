@@ -157,7 +157,7 @@ func (f *fallbackChecks) fetch(ctx context.Context, a fallback.Account) error {
 			return cliagent.ReadAccountLimitsNow(readCtx, a.Kind, a.ID)
 		}
 		err := readOnce()
-		if err != nil && a.Kind == config.TypeAGYCLI && !errors.Is(err, cliagent.ErrAGYSignedOut) && !errors.Is(err, cliagent.ErrNoUsageSource) && ctx.Err() == nil {
+		if err != nil && a.Kind == config.TypeAGYCLI && !errors.Is(err, cliagent.ErrAGYSignedOut) && !errors.Is(err, cliagent.ErrAGYNoLimits) && !errors.Is(err, cliagent.ErrNoUsageSource) && ctx.Err() == nil {
 			if agyFallbackRetryDelay > 0 {
 				timer := time.NewTimer(agyFallbackRetryDelay)
 				select {
@@ -225,6 +225,18 @@ func (f *fallbackChecks) read(a fallback.Account, model string, moveAt float64) 
 			return r, err
 		}
 		return fallback.Reading{Known: true}, nil
+	}
+	if errors.Is(err, cliagent.ErrAGYNoLimits) {
+		// Paid-credits AGY accounts report no quota bars; allow fallback only
+		// when paid credits are enabled and no turn refusal marks them out.
+		if f.c.fallbackUseCredits() && moveAt <= 0 {
+			if r.Known {
+				return r, err
+			}
+			return fallback.Reading{Known: true, Used: 99}, nil
+		}
+		r.Known, r.Used = true, 100
+		return r, err
 	}
 	if err != nil || !r.Known {
 		// Unverified usage: preserve any known OpenAt for wait scheduling, but

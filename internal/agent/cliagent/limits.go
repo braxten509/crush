@@ -52,6 +52,10 @@ var (
 	// ErrAGYSignedOut means the keyring confirmed this AGY login is missing.
 	ErrAGYSignedOut = errors.New("AGY account is signed out")
 
+	// ErrAGYNoLimits means AGY's /usage report succeeded with no quota windows
+	// (for example, a paid-credits / pay-as-you-go AGY account).
+	ErrAGYNoLimits = errors.New("agy usage: no limits in the answer")
+
 	// ErrNoUsageSource is a refresh's error for a CLI that reports no usage.
 	ErrNoUsageSource = errors.New("This CLI does not report usage limits") //nolint:staticcheck
 	// errRefreshPending is a forced refresh's error while another runs.
@@ -931,8 +935,10 @@ type agyBucket struct {
 // unless agy took /usage for a prompt).
 func agyUsage(out []byte) (limits []Limit, turns int, err error) {
 	var res struct {
-		Turns   int `json:"num_turns"`
+		Status  string `json:"status"`
+		Turns   int    `json:"num_turns"`
 		Command struct {
+			Name string `json:"name"`
 			Data struct {
 				Groups []struct {
 					Name        string      `json:"name"`
@@ -945,7 +951,11 @@ func agyUsage(out []byte) (limits []Limit, turns int, err error) {
 	if err := json.Unmarshal(out, &res); err != nil {
 		return nil, 0, fmt.Errorf("agy usage: %w", err)
 	}
+	hasBuckets := false
 	for _, g := range res.Command.Data.Groups {
+		if len(g.Buckets) > 0 {
+			hasBuckets = true
+		}
 		families := agyFamilies(g.Name, g.Description)
 		// The five-hour part always comes before the weekly one (owner,
 		// 2026-11-20); AGY may report them either way round.
@@ -969,7 +979,10 @@ func agyUsage(out []byte) (limits []Limit, turns int, err error) {
 		}
 	}
 	if len(limits) == 0 {
-		return nil, res.Turns, errors.New("agy usage: no limits in the answer")
+		if !hasBuckets && res.Turns == 0 && res.Command.Name == "usage" && (res.Status == "" || strings.EqualFold(res.Status, "SUCCESS")) {
+			return nil, 0, ErrAGYNoLimits
+		}
+		return nil, res.Turns, errors.New("agy usage: no usage report in the answer")
 	}
 	return limits, res.Turns, nil
 }

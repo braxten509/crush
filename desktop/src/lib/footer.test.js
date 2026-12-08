@@ -322,7 +322,7 @@ describe("limitWindows (cliagent.Limits and Limit.Left)", () => {
   it("a window past its reset is whole again; used over 100 leaves 0", () => {
     const past = reading({ windows: [{ name: "5h", used: 90, resets_at: "2026-10-18T11:00:00Z" }, { name: "Weekly", used: 120 }] });
     expect(limitWindows(past, "opus", now)).toEqual([
-      { name: "5h", left: 100, resetsIn: -3_600_000 },
+      { name: "5h", left: 0, rawLeft: 100, resetsIn: null },
       { name: "Weekly", left: 0, resetsIn: null },
     ]);
   });

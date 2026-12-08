@@ -49,6 +49,36 @@ func TestTinfoilModelList(t *testing.T) {
 	require.Equal(t, map[string]any{"chat_template_kwargs": map[string]any{"thinking": false}}, r.Disable)
 }
 
+// A model with only a partial intelligence map still exposes every effort level
+// advertised in reasoning_params.effort_map (like Inkling 2 Small on Tinfoil).
+func TestTinfoilEffortLevelsIncludeEffortMap(t *testing.T) {
+	body := []byte(`{
+		"data": [{
+			"id": "inkling-2-small",
+			"name": "Inkling 2 Small",
+			"type": "chat",
+			"context_window": 262144,
+			"endpoints": ["/v1/chat/completions"],
+			"reasoning": true,
+			"tool_calling": true,
+			"intelligence": {"medium": 31},
+			"reasoning_params": {
+				"effort_map": {"low": "low", "medium": "high", "high": "max"},
+				"params": {
+					"/v1/chat/completions": {
+						"enable": {"chat_template_kwargs": {"reasoning_effort": "$EFFORT"}}
+					}
+				}
+			}
+		}]
+	}`)
+	models, err := LoadTinfoilModels(body)
+	require.NoError(t, err)
+	require.Len(t, models, 1)
+	require.Equal(t, []string{"low", "medium", "high"}, models[0].ReasoningEffortLevels())
+	require.Equal(t, "medium", models[0].Reasoning.DefaultEffortLevel)
+}
+
 // Every Tinfoil account gets the live list; with Tinfoil out of reach the
 // last list read is used.
 func TestTinfoilProvidersLoad(t *testing.T) {

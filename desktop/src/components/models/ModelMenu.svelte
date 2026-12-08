@@ -29,7 +29,7 @@
   import { buildGroups, levelTitle, selectedModelOf } from "../../lib/models/groups.js";
   import { effortShown, isCurrent, menuGroups, RECENT, searchRows, startGroup } from "../../lib/models/menu.js";
   import { coderModel, modelData, refreshModels, watchModels } from "../../lib/models/store.svelte.js";
-  import { addableProviders, cheapestHostOn, hostSwitches, qualityFloorOn, savedWithout } from "../../lib/models/openrouter.js";
+  import { addableProviders, cheapestHostOn, hostSwitches, qualityFloorOn, savedWithout, zdrSwitch, zeroDataRetentionOn } from "../../lib/models/openrouter.js";
   import { openDialog } from "../../lib/dialogs.js";
   import { shortUnavailable, unavailableReason } from "../../lib/availability.js";
   import { availability, loadAvailability } from "../../lib/stores/availability.svelte.js";
@@ -64,6 +64,7 @@
   let savingEffort = $state("");
   let savingCheapest = $state(false);
   let savingFloor = $state(false);
+  let savingZdr = $state(false);
   let savingAccount = $state(false);
   let savingRemove = $state("");
   let local = $state({ state: "unloaded", model_id: "", error: "" });
@@ -177,10 +178,16 @@
   // The account belongs to the model in use, so it shows only on that
   // model's own provider, not while another one is browsed (owner,
   // 2026-10-21).
-  // OpenRouter's host switches; OrcaRouter has none.
+  // OpenRouter's host switches; Command Code's zero-data-retention switch.
   const routeTo = $derived(!searching && hostSwitches(modelData.cfg, shownGroup?.addTo) ? shownGroup.addTo : "");
   const cheapestNow = $derived(cheapestHostOn(modelData.cfg, routeTo));
   const floorNow = $derived(qualityFloorOn(modelData.cfg, routeTo));
+  const zdrIds = $derived(
+    searching || !shownGroup || shownGroup.name === RECENT
+      ? []
+      : [...new Set((shownGroup.items ?? []).map((item) => item.provider.id).filter((id) => zdrSwitch(modelData.cfg, id)))],
+  );
+  const zdrNow = $derived(zdrIds.length > 0 && zdrIds.every((id) => zeroDataRetentionOn(modelData.cfg, id)));
   const onCurrentGroup = $derived(!searching && shownGroup?.name === startGroup(groups, current));
 
   // The tool behind a configured provider id (its type), or "".
@@ -285,6 +292,22 @@
       notify("error", error?.message ?? String(error));
     } finally {
       savingFloor = false;
+    }
+  }
+
+  async function flipZdr() {
+    if (savingZdr || zdrIds.length === 0) return;
+    const next = !zdrNow;
+    savingZdr = true;
+    try {
+      for (const id of zdrIds) {
+        await api.setConfig(SCOPE.global, `providers.${id}.zero_data_retention`, next);
+      }
+      await refreshModels();
+    } catch (error) {
+      notify("error", error?.message ?? String(error));
+    } finally {
+      savingZdr = false;
     }
   }
 
@@ -541,6 +564,15 @@
           <span class="route-name">FP8 floor</span>
           {#if savingFloor}<span class="saving-text">Saving…</span>{/if}
           <button type="button" class="switch" role="switch" data-stop disabled={savingFloor} aria-checked={floorNow} aria-label="FP8 floor" onclick={flipFloor}></button>
+        </div>
+      </div>
+    {/if}
+    {#if zdrIds.length > 0}
+      <div class="route" data-column="route">
+        <div class="route-item" class:saving={savingZdr}>
+          <span class="route-name">Zero data retention</span>
+          {#if savingZdr}<span class="saving-text">Saving…</span>{/if}
+          <button type="button" class="switch" role="switch" data-stop disabled={savingZdr} aria-checked={zdrNow} aria-label="Zero data retention" onclick={flipZdr}></button>
         </div>
       </div>
     {/if}

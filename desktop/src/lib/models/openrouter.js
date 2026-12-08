@@ -3,7 +3,7 @@
 // menu; "+ Add model" under them opens a sheet that searches the account's
 // catalog (GET …/providers/{id}/catalog, the account's preferences applied).
 // OrcaRouter works the same way (owner, 2026-10-27).
-import { flatModel, isOrcaRouter } from "./providers.js";
+import { flatModel, isCommandCode, isOrcaRouter } from "./providers.js";
 
 // OpenRouter: type "openrouter" from an engine before v0.100.0. Catwalk v3
 // gives it the endpoint type "completions", so from v0.100.0 on it is known
@@ -38,6 +38,19 @@ export function cheapestHostOn(cfg, id) {
 export function qualityFloorOn(cfg, id) {
   for (const [pid, p] of cfg?.providers ?? []) if (pid === id) return p?.quality_floor !== false;
   return true;
+}
+
+// Whether the provider has Command Code's Zero Data Retention switch.
+export function zdrSwitch(cfg, id) {
+  for (const [pid, p] of cfg?.providers ?? []) if (pid === id) return isCommandCode(pid, p);
+  return false;
+}
+
+// Whether a Command Code provider asks for Zero Data Retention hosts
+// (x-cmd-zdr: 1), off unless turned on.
+export function zeroDataRetentionOn(cfg, id) {
+  for (const [pid, p] of cfg?.providers ?? []) if (pid === id) return p?.zero_data_retention === true;
+  return false;
 }
 
 const squash = (text) => String(text ?? "").replace(/\s+/g, "").toLowerCase();

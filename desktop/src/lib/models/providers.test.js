@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { footerText } from "../timeline.js";
 import { flatModel, footerProviders, needsKeyFirst, safeProvider } from "./providers.js";
-import { cheapestHostOn, qualityFloorOn } from "./openrouter.js";
+import { cheapestHostOn, qualityFloorOn, zdrSwitch, zeroDataRetentionOn } from "./openrouter.js";
 
 const cfg = {
   providers: new Map([
@@ -147,6 +147,20 @@ describe("needsKeyFirst (picking a model before its key is saved)", () => {
       expect(needsKeyFirst(id, safeProvider(id, { type: "openai-compat", has_api_key: true }))).toBe(false);
     }
     expect(needsKeyFirst("work", safeProvider("work", { type: "openai-compat", base_host: "api.orcarouter.ai" }))).toBe(true);
+  });
+
+  test("every Command Code account asks for its key until one is saved and keeps its ZDR switch", () => {
+    for (const id of ["commandcode", "commandcode-2"]) {
+      expect(needsKeyFirst(id, safeProvider(id, { type: "openai-compat" }))).toBe(true);
+      expect(needsKeyFirst(id, safeProvider(id, { type: "openai-compat", has_api_key: true }))).toBe(false);
+    }
+    expect(needsKeyFirst("work", safeProvider("work", { type: "openai-compat", base_host: "api.commandcode.ai" }))).toBe(true);
+
+    const read = (saved) => ({ providers: new Map([["commandcode", safeProvider("commandcode", saved)]]) });
+    expect(zdrSwitch(read({ type: "completions" }), "commandcode")).toBe(true);
+    expect(zdrSwitch(read({ type: "completions" }), "orcarouter")).toBe(false);
+    expect(zeroDataRetentionOn(read({ type: "completions" }), "commandcode")).toBe(false);
+    expect(zeroDataRetentionOn(read({ type: "completions", zero_data_retention: true }), "commandcode")).toBe(true);
   });
 
   test("a keyless local provider is used as it is", () => {

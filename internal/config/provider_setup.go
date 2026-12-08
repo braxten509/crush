@@ -133,6 +133,9 @@ func (c *Config) configureProvidersCached(ctx context.Context, env env.Env, reso
 	if listOrcaRouter {
 		c.addOrcaRouterProviders()
 	}
+	if listCommandCode {
+		c.addCommandCodeProviders(ctx, resolver, s.catalog)
+	}
 
 	c.addLocalModels()
 	discovered := s.discoverCustomModels(ctx)
@@ -569,7 +572,9 @@ func (s *providerSetup) validateCustomProvider(id string, providerConfig *Provid
 
 	// OpenRouter's and OrcaRouter's models are saved from their catalog in
 	// the app, so they stay with none saved yet: the app shows a "+" there.
-	if len(providerConfig.Models) == 0 && !keepsWithoutModels(*providerConfig) {
+	// Command Code stays even if its live model list hasn't loaded yet, so
+	// Settings → Accounts can still take its API key.
+	if len(providerConfig.Models) == 0 && !keepsWithoutModels(*providerConfig) && !IsCommandCodeProvider(*providerConfig) {
 		slog.Warn("Skipping custom provider because the provider has no models", "provider", id)
 		return false, nil
 	}

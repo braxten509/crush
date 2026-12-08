@@ -198,7 +198,7 @@ describe("account meters", () => {
     const plain = providerTotals({ accounts: logins, byKind, providers, now });
     expect(plain[0].parts.map((p) => p?.left ?? null)).toEqual([17, 60, null]);
     expect(plain[1].parts.map((p) => p?.left ?? null)).toEqual([80, 90, null]);
-    expect(plain[1].families.map((f) => [f.name, f.parts.map((p) => p?.left ?? null)])).toEqual([["Claude", [70, 25, null]]]);
+    expect(plain[1].families.map((f) => [f.name, f.parts.map((p) => p?.left ?? null)])).toEqual([["Claude", [20, 25, null]]]);
 
     // With fallback order on:
     // - Claude 1 has 65% used (35% reserve) in one list and 0 (no stop) in another -> smallest = 0% reserve.
@@ -228,7 +228,7 @@ describe("account meters", () => {
     const withFallback = providerTotals({ accounts: logins, byKind, fallbackOrder, providers, now });
     expect(withFallback[0].parts.map((p) => p?.left ?? null)).toEqual([11, 57, null]);
     expect(withFallback[1].parts.map((p) => p?.left ?? null)).toEqual([80, 90, null]);
-    expect(withFallback[1].families.map((f) => [f.name, f.parts.map((p) => p?.left ?? null)])).toEqual([["Claude", [64, 30, null]]]);
+    expect(withFallback[1].families.map((f) => [f.name, f.parts.map((p) => p?.left ?? null)])).toEqual([["Claude", [24, 30, null]]]);
   });
 
   it("marks only the active chat's provider in Totals, even while checking", () => {

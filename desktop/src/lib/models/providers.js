@@ -80,6 +80,9 @@ export function safeProvider(id, cfg) {
     // way too.
     cheapest_host: cfg?.cheapest_host !== false,
     quality_floor: cfg?.quality_floor !== false,
+    // Command Code: Zero Data Retention switch (x-cmd-zdr: 1), off unless
+    // turned on in the model menu.
+    zero_data_retention: cfg?.zero_data_retention === true,
     // A paid plan, not billed per use: Accounts lists it
     // under Subscriptions, not API providers.
     flat_rate: cfg?.flat_rate === true,
@@ -97,10 +100,10 @@ export function safeProvider(id, cfg) {
 }
 
 // Providers that are always listed but useless without a key (the engine
-// adds the Codex API, Tinfoil and OrcaRouter with none, so Settings →
-// Accounts can take it): picking one of their models opens the key sheet
-// first. Another account of one ("tinfoil-2") is the same.
-const KEY_FIRST = new Set(["codex-api", "tinfoil", "orcarouter"]);
+// adds the Codex API, Tinfoil, OrcaRouter and Command Code with none, so
+// Settings → Accounts can take it): picking one of their models opens the
+// key sheet first. Another account of one ("tinfoil-2") is the same.
+const KEY_FIRST = new Set(["codex-api", "tinfoil", "orcarouter", "commandcode"]);
 
 const keyFirstProvider = (providerId) => KEY_FIRST.has(String(providerId ?? "").replace(/-\d+$/, ""));
 
@@ -113,8 +116,19 @@ export function isOrcaRouter(id, provider) {
   return host === "orcarouter.ai" || host.endsWith(".orcarouter.ai");
 }
 
+// A Command Code account, as the engine's config.IsCommandCodeProvider names
+// it: "commandcode", a copy of it ("commandcode-2", "commandcode-2-2"), or
+// any provider whose address is on commandcode.ai.
+export function isCommandCode(id, provider) {
+  if (/^commandcode(-\d+)*$/.test(String(id ?? ""))) return true;
+  const host = String(provider?.base_host ?? "");
+  return host === "commandcode.ai" || host.endsWith(".commandcode.ai");
+}
+
 export const needsKeyFirst = (providerId, configured) =>
-  (keyFirstProvider(providerId) || isOrcaRouter(providerId, configured)) && !configured?.has_api_key && !configured?.has_oauth;
+  (keyFirstProvider(providerId) || isOrcaRouter(providerId, configured) || isCommandCode(providerId, configured)) &&
+  !configured?.has_api_key &&
+  !configured?.has_oauth;
 
 // {models, recent_models, providers: Map(id → safe provider)}
 // from GET …/config; the raw answer is dropped here.

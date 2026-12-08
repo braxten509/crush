@@ -117,9 +117,9 @@ func (m *UI) selectModel(msg dialog.ActionSelectModel, copilotImported bool) tea
 		}
 	}
 
-	// The Codex API, Tinfoil and OrcaRouter are always listed, key or not:
-	// ask for the key first.
-	if providerCfg, _ := cfg.Providers.Get(providerID); (providerID == config.CodexAPIProviderID || config.IsTinfoilProvider(providerCfg) || config.IsOrcaRouterProvider(providerCfg)) && msg.Model.Model != "" {
+	// The Codex API, Tinfoil, OrcaRouter and Command Code are always listed,
+	// key or not: ask for the key first.
+	if providerCfg, _ := cfg.Providers.Get(providerID); (providerID == config.CodexAPIProviderID || config.IsTinfoilProvider(providerCfg) || config.IsOrcaRouterProvider(providerCfg) || config.IsCommandCodeProvider(providerCfg)) && msg.Model.Model != "" {
 		if !providerCfg.HasAPIKey(m.com.Workspace.Resolver()) {
 			m.dialog.CloseDialog(dialog.ModelsID)
 			return m.openAuthenticationDialog(msg.Provider, msg.Model, msg.ModelType)

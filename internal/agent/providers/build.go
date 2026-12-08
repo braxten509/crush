@@ -465,6 +465,15 @@ func (b Builder) buildProvider(providerCfg config.ProviderConfig, model config.S
 	apiKey, _ := b.Config.Resolve(providerCfg.APIKey)
 	baseURL, _ := b.Config.Resolve(providerCfg.BaseURL)
 
+	if config.IsCommandCodeProvider(providerCfg) && providerCfg.ZeroDataRetentionOn() {
+		for k := range headers {
+			if strings.EqualFold(k, "x-cmd-zdr") {
+				delete(headers, k)
+			}
+		}
+		headers["x-cmd-zdr"] = "1"
+	}
+
 	if config.IsCLIProviderType(providerCfg.Type) {
 		options := b.Config.Config().Options
 		return cliagent.NewProvider(providerCfg.Type, b.Config.WorkingDir(), options.DataDirectory, b.Permissions, b.History, model.ServiceTier, model.Ultracode, model.Account, options.OpenCodeZenFreeDeepSeekFullContext), nil
@@ -510,6 +519,20 @@ func (b Builder) buildProvider(providerCfg config.ProviderConfig, model config.S
 		return b.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, isSubAgent, wireType)
 	case string(catwalk.InferenceProviderOpenAI):
 		return b.buildOpenaiAPIProvider(baseURL, apiKey, headers, providerCfg, model, wireType)
+	}
+
+	if config.IsCommandCodeProvider(providerCfg) && wireType == catwalk.TypeMessages {
+		// Command Code serves Anthropic Messages at /provider/v1/messages
+		// and authenticates with a Bearer token; the Anthropic SDK appends
+		// /v1/messages to baseURL. Use a transport wrapper so we never clear
+		// the process-wide ANTHROPIC_API_KEY environment variable.
+		baseURL = strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1")
+		var baseTransport http.RoundTripper = http.DefaultTransport
+		if b.Config.Config().Options.Debug {
+			baseTransport = log.NewHTTPClient().Transport
+		}
+		client := &http.Client{Transport: &bearerAuthTransport{base: baseTransport, token: strings.TrimPrefix(apiKey, "Bearer ")}}
+		return b.buildAnthropicProvider(baseURL, "commandcode-bearer", headers, providerCfg.ID, client)
 	}
 
 	switch wireType {
@@ -570,4 +593,24 @@ func isExactoSupported(modelID string) bool {
 		"qwen/qwen3-coder",
 	}
 	return slices.Contains(supportedModels, modelID)
+}
+
+// bearerAuthTransport replaces Anthropic's X-Api-Key header with an
+// Authorization Bearer token without mutating process environment variables.
+type bearerAuthTransport struct {
+	base  http.RoundTripper
+	token string
+}
+
+func (t *bearerAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.Header.Del("X-Api-Key")
+	if t.token != "" {
+		clone.Header.Set("Authorization", "Bearer "+t.token)
+	}
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(clone)
 }

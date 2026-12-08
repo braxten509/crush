@@ -143,18 +143,10 @@ func LoadTinfoilModels(body []byte) ([]catwalk.Model, error) {
 				}
 			}
 			var levels []string
+			effortMap := reasoning[e.ID].EffortMap
 			for _, level := range tinfoilLevels {
-				if _, ok := e.Intelligence[level]; ok {
+				if _, ok := e.Intelligence[level]; ok || effortMap[level] != "" {
 					levels = append(levels, level)
-				}
-			}
-			// A model can advertise effort settings before it has scores.
-			if len(levels) == 0 {
-				effortMap := reasoning[e.ID].EffortMap
-				for _, level := range tinfoilLevels {
-					if effortMap[level] != "" {
-						levels = append(levels, level)
-					}
 				}
 			}
 			if len(levels) > 0 {

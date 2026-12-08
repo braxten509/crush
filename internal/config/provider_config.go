@@ -76,6 +76,10 @@ type ProviderConfig struct {
 	// hosts that do not say their precision stay allowed. Unset means on.
 	QualityFloor *bool `json:"quality_floor,omitempty" jsonschema:"description=OpenRouter only: refuse hosts compressed below FP8,default=true"`
 
+	// ZeroDataRetention asks Command Code to route requests only to hosts
+	// that do not store prompts (x-cmd-zdr: 1). Unset means off.
+	ZeroDataRetention *bool `json:"zero_data_retention,omitempty" jsonschema:"description=Command Code only: require zero-data-retention hosts,default=false"`
+
 	// The provider models
 	Models []catwalk.Model `json:"models,omitempty" jsonschema:"description=List of models available from this provider"`
 
@@ -171,4 +175,10 @@ func (p ProviderConfig) CheapestHostOn() bool {
 // compressed below FP8.
 func (p ProviderConfig) QualityFloorOn() bool {
 	return p.QualityFloor == nil || *p.QualityFloor
+}
+
+// ZeroDataRetentionOn reports whether Command Code is asked to use only
+// zero-data-retention hosts.
+func (p ProviderConfig) ZeroDataRetentionOn() bool {
+	return p.ZeroDataRetention != nil && *p.ZeroDataRetention
 }

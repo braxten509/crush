@@ -432,6 +432,32 @@ func Refills(kind catwalk.Type, account string) int {
 	return limitStore.refills[limitKey{kind, account}].count
 }
 
+// HasCredits reports whether the account has remaining or unlimited Codex
+// credits, as last read.
+func HasCredits(kind catwalk.Type, account string) bool {
+	limitStore.Lock()
+	credits := limitStore.credits[limitKey{kind, account}]
+	limitStore.Unlock()
+	if credits == nil {
+		return false
+	}
+	if credits.Unlimited {
+		return true
+	}
+	bal, err := strconv.ParseFloat(strings.TrimSpace(credits.Balance), 64)
+	return err == nil && bal > 0
+}
+
+// StoreAccountCredits sets an account's cached Codex credit balance.
+func StoreAccountCredits(kind catwalk.Type, account, balance string, unlimited bool) {
+	limitStore.Lock()
+	if limitStore.credits == nil {
+		limitStore.credits = map[limitKey]*codexCredits{}
+	}
+	limitStore.credits[limitKey{kind, account}] = &codexCredits{Balance: balance, Unlimited: unlimited}
+	limitStore.Unlock()
+}
+
 // StoreLimits puts limits read elsewhere (the shared engine's reading,
 // engine-design.md 5.13) into the cache Limits reads. It reports whether
 // anything was stored.

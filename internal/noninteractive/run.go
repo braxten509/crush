@@ -152,6 +152,13 @@ func tuneChatModel(ctx context.Context, b Backend, sessionID string, chosen *con
 	var selected config.SelectedModel
 	if chosen != nil {
 		selected = *chosen
+		if account == "" {
+			// Resuming a chat with --model (for example a wrap-up turn) keeps
+			// the account the chat already switched to on the same provider.
+			if current, ok, err := b.ChatModel(ctx, sessionID); err == nil && ok && current.Provider == selected.Provider && current.Account != "" {
+				selected.Account = current.Account
+			}
+		}
 		slog.Info("Overriding the chat's model for non-interactive run", "provider", selected.Provider, "model", selected.Model)
 	} else {
 		current, ok, err := b.ChatModel(ctx, sessionID)

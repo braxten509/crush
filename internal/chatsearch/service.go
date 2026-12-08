@@ -21,6 +21,7 @@ const (
 	queryPrefix       = "search_query: "
 	documentPrefix    = "search_document: "
 	queryEmbedTimeout = 5 * time.Second
+	backfillPaceDelay = 300 * time.Millisecond
 )
 
 // Status reports background indexing state for the Settings page.
@@ -196,10 +197,19 @@ func (s *Service) IndexSessionAsync(dir, dataDir, sessionID string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		if _, err := s.IndexSession(ctx, dir, dataDir, sessionID); err != nil {
+		indexed, err := s.IndexSession(ctx, dir, dataDir, sessionID)
+		if err != nil {
 			if !errors.Is(err, ErrNoTinfoilKey) {
 				slog.Warn("Failed to index closed chat", "session_id", sessionID, "error", err)
 			}
+			return
+		}
+		if indexed {
+			s.mu.Lock()
+			if !s.status.Running {
+				s.status.LastError = ""
+			}
+			s.mu.Unlock()
 		}
 	}()
 }
@@ -472,6 +482,16 @@ func (s *Service) runBackfill(ctx context.Context) {
 		}
 	}()
 
+	var (
+		paceDelay    time.Duration
+		prevCooldown int
+		tinfoilEmb   *TinfoilEmbedder
+	)
+	if te, ok := s.embedder.(*TinfoilEmbedder); ok {
+		tinfoilEmb = te
+		prevCooldown = te.CooldownHits()
+	}
+
 	for _, t := range targets {
 		if ctx.Err() != nil || !s.Enabled() {
 			return
@@ -490,11 +510,20 @@ func (s *Service) runBackfill(ctx context.Context) {
 			currentDir = t.dataDir
 		}
 		embedded, err := s.indexSessionFromDB(ctx, con, t.dir, t.dataDir, t.sessionID)
-		if errors.Is(err, ErrNoTinfoilKey) {
+		if errors.Is(err, ErrNoTinfoilKey) || errors.Is(err, ErrTinfoilQuota) {
 			s.setBackfillError(err)
 			return
 		}
 		s.recordBackfillStep(embedded, err)
+		if tinfoilEmb != nil {
+			if hits := tinfoilEmb.CooldownHits(); hits > prevCooldown {
+				prevCooldown = hits
+				paceDelay = backfillPaceDelay
+			}
+		}
+		if embedded && paceDelay > 0 && !sleepRetry(ctx, paceDelay) {
+			return
+		}
 	}
 }
 
@@ -508,6 +537,7 @@ func (s *Service) recordBackfillStep(embedded bool, err error) {
 	}
 	if embedded {
 		s.status.Done++
+		s.status.LastError = ""
 	} else {
 		s.status.Skipped++
 	}

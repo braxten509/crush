@@ -13,7 +13,7 @@ import { kindsToRefresh } from "./blocks.js";
 export const fallback = $state({
   loaded: false,
   accounts: [], // proto.AccountInfo[]: each tool's own login (id "") first
-  order: { on: false, blocks: [], lists: [] }, // lists: each picked model's own blocks
+  order: { on: false, use_credits: true, blocks: [], lists: [] }, // lists: each picked model's own blocks
   stopRules: {}, // key ("kind" or "kind/id") → { five_hour?, weekly?, monthly?, mode? }
   error: "",
 });
@@ -71,6 +71,7 @@ function take(settings) {
   fallback.order = {
     on: Boolean(order.on),
     accounts_first: Boolean(order.accounts_first),
+    use_credits: order.use_credits !== false,
     blocks: Array.isArray(order.blocks) ? order.blocks : [],
     lists: (Array.isArray(order.lists) ? order.lists : []).map((l) => ({ ...l, blocks: Array.isArray(l?.blocks) ? l.blocks : [] })),
   };

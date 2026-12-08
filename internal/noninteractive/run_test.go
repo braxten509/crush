@@ -281,3 +281,27 @@ func TestRun_AccountFlagResolvesAndRejectsUnknown(t *testing.T) {
 	err = Run(t.Context(), b, Options{Prompt: "hi", Model: "codex-cli/gpt-6.2-astra", Account: "missing"}, quietTerminal(&out))
 	require.ErrorContains(t, err, `no Codex account called "missing"`)
 }
+
+// TestRun_ResumeKeepsSwitchedAccount checks that resuming a session with --model
+// on the same provider keeps the account fallback switched it to, unless
+// --account explicitly overrides it.
+func TestRun_ResumeKeepsSwitchedAccount(t *testing.T) {
+	t.Parallel()
+
+	b := newFakeBackend()
+	b.cfg.Providers.Set("codex-cli", config.ProviderConfig{
+		ID: "codex-cli", Name: "Codex", Type: config.TypeCodexCLI,
+		Models: []catwalk.Model{{ID: "gpt-6.2-sol", Name: "GPT-6.2-Sol"}},
+	})
+	b.chats["sess"] = config.SelectedModel{Provider: "codex-cli", Model: "gpt-6.2-sol", Account: "codex-2"}
+
+	var out bytes.Buffer
+	err := Run(t.Context(), b, Options{Prompt: "wrap up", ContinueSessionID: "sess", Model: "codex-cli/gpt-6.2-sol"}, quietTerminal(&out))
+	require.NoError(t, err)
+	require.Equal(t, "codex-2", b.chats["sess"].Account)
+
+	// Switching to a different provider starts on that provider's own login.
+	err = Run(t.Context(), b, Options{Prompt: "other", ContinueSessionID: "sess", Model: "anthropic/claude-x"}, quietTerminal(&out))
+	require.NoError(t, err)
+	require.Equal(t, "", b.chats["sess"].Account)
+}

@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/agent/providers"
@@ -24,12 +26,20 @@ const (
 	defaultTinfoilBase  = "https://inference.tinfoil.sh/v1"
 	maxEmbedBatchItems  = 24
 	maxEmbedBatchChars  = 24000
-	maxEmbedRetries     = 3
+	maxEmbedRetries     = 6
+	baseRetryDelay      = 2 * time.Second
+	maxRetryDelay       = 60 * time.Second
 	embedRequestTimeout = 30 * time.Second
 )
 
-// ErrNoTinfoilKey reports that no enabled Tinfoil account with an API key is configured.
-var ErrNoTinfoilKey = errors.New("no Tinfoil API key configured")
+var (
+	// ErrNoTinfoilKey reports that no enabled Tinfoil account with an API key is configured.
+	ErrNoTinfoilKey = errors.New("no Tinfoil API key configured")
+	// ErrTinfoilQuota reports that the Tinfoil account or API key hit a quota or spending cap.
+	ErrTinfoilQuota = errors.New("tinfoil embeddings quota reached")
+	// ErrRateLimited reports that a shared rate-limit cooldown exceeds the caller's deadline.
+	ErrRateLimited = errors.New("tinfoil embeddings rate limited")
+)
 
 // Embedder turns input strings into unit-normalized embedding vectors.
 type Embedder interface {
@@ -42,6 +52,14 @@ type TinfoilEmbedder struct {
 	model      string
 	cfgFunc    func() *config.Config
 	httpClient func(baseURL string) (*http.Client, error)
+
+	mu             sync.Mutex
+	rateLimitUntil time.Time
+	cooldownHits   int
+
+	// Optional test hooks; nil in production.
+	nowFn   func() time.Time
+	sleepFn func(ctx context.Context, d time.Duration) bool
 }
 
 // NewTinfoilEmbedder constructs an embedder backed by the active Tinfoil account.
@@ -137,7 +155,58 @@ type embedResponse struct {
 	} `json:"data"`
 	Error *struct {
 		Message string `json:"message"`
+		Type    string `json:"type"`
+		Code    string `json:"code"`
 	} `json:"error,omitempty"`
+}
+
+func (e *TinfoilEmbedder) now() time.Time {
+	if e.nowFn != nil {
+		return e.nowFn()
+	}
+	return time.Now()
+}
+
+func (e *TinfoilEmbedder) sleep(ctx context.Context, d time.Duration) bool {
+	if e.sleepFn != nil {
+		return e.sleepFn(ctx, d)
+	}
+	return sleepRetry(ctx, d)
+}
+
+// CooldownHits returns how many times this embedder has observed HTTP 429.
+func (e *TinfoilEmbedder) CooldownHits() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.cooldownHits
+}
+
+func (e *TinfoilEmbedder) noteRateLimit(wait time.Duration) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	until := e.now().Add(wait)
+	if until.After(e.rateLimitUntil) {
+		e.rateLimitUntil = until
+	}
+	e.cooldownHits++
+}
+
+func (e *TinfoilEmbedder) waitForCooldown(ctx context.Context) error {
+	e.mu.Lock()
+	until := e.rateLimitUntil
+	e.mu.Unlock()
+	now := e.now()
+	if !until.After(now) {
+		return nil
+	}
+	wait := until.Sub(now)
+	if deadline, ok := ctx.Deadline(); ok && now.Add(wait).After(deadline) {
+		return ErrRateLimited
+	}
+	if !e.sleep(ctx, wait) {
+		return ctx.Err()
+	}
+	return nil
 }
 
 func (e *TinfoilEmbedder) embedBatch(ctx context.Context, client *http.Client, endpoint, apiKey string, batch []string) ([][]float32, error) {
@@ -151,6 +220,9 @@ func (e *TinfoilEmbedder) embedBatch(ctx context.Context, client *http.Client, e
 
 	var lastErr error
 	for attempt := range maxEmbedRetries {
+		if err := e.waitForCooldown(ctx); err != nil {
+			return nil, err
+		}
 		reqCtx, cancel := context.WithTimeout(ctx, embedRequestTimeout)
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
 		if err != nil {
@@ -167,7 +239,7 @@ func (e *TinfoilEmbedder) embedBatch(ctx context.Context, client *http.Client, e
 				return nil, ctx.Err()
 			}
 			lastErr = err
-			if !sleepRetry(ctx, time.Duration(attempt+1)*time.Second) {
+			if attempt < maxEmbedRetries-1 && !e.sleep(ctx, time.Duration(attempt+1)*time.Second) {
 				return nil, ctx.Err()
 			}
 			continue
@@ -180,10 +252,25 @@ func (e *TinfoilEmbedder) embedBatch(ctx context.Context, client *http.Client, e
 			return nil, readErr
 		}
 
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if isQuotaError(body) {
+				return nil, ErrTinfoilQuota
+			}
 			lastErr = fmt.Errorf("tinfoil embeddings HTTP %d", resp.StatusCode)
-			wait := retryAfterDelay(resp.Header, attempt)
-			if !sleepRetry(ctx, wait) {
+			wait := retryAfterDelay(resp.Header, attempt, e.now())
+			e.noteRateLimit(wait)
+			if attempt == maxEmbedRetries-1 {
+				break
+			}
+			continue
+		}
+		if resp.StatusCode >= 500 {
+			lastErr = fmt.Errorf("tinfoil embeddings HTTP %d", resp.StatusCode)
+			if attempt == maxEmbedRetries-1 {
+				break
+			}
+			wait := retryAfterDelay(resp.Header, attempt, e.now())
+			if !e.sleep(ctx, wait) {
 				return nil, ctx.Err()
 			}
 			continue
@@ -228,13 +315,62 @@ func (e *TinfoilEmbedder) embedBatch(ctx context.Context, client *http.Client, e
 	return nil, lastErr
 }
 
-func retryAfterDelay(h http.Header, attempt int) time.Duration {
-	if s := h.Get("Retry-After"); s != "" {
-		if secs, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && secs > 0 {
-			return min(time.Duration(secs)*time.Second, 15*time.Second)
+func isQuotaError(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	var parsed embedResponse
+	if err := json.Unmarshal(body, &parsed); err == nil && parsed.Error != nil {
+		code := strings.ToLower(strings.TrimSpace(parsed.Error.Code))
+		typ := strings.ToLower(strings.TrimSpace(parsed.Error.Type))
+		if code == "insufficient_quota" || typ == "insufficient_quota" {
+			return true
+		}
+		msg := strings.ToLower(parsed.Error.Message)
+		if strings.Contains(msg, "insufficient_quota") ||
+			strings.Contains(msg, "insufficient quota") ||
+			strings.Contains(msg, "out of credit") ||
+			strings.Contains(msg, "spending limit") ||
+			strings.Contains(msg, "max_cost") ||
+			strings.Contains(msg, "max_input_tokens") {
+			return true
+		}
+		return false
+	}
+	lower := strings.ToLower(string(body))
+	return strings.Contains(lower, "insufficient_quota") || strings.Contains(lower, "insufficient quota")
+}
+
+func retryAfterDelay(h http.Header, attempt int, now time.Time) time.Duration {
+	if s := strings.TrimSpace(h.Get("Retry-After")); s != "" {
+		if secs, err := strconv.Atoi(s); err == nil && secs > 0 {
+			return min(time.Duration(secs)*time.Second, maxRetryDelay)
+		}
+		if t, err := http.ParseTime(s); err == nil {
+			if d := t.Sub(now); d > 0 {
+				return min(max(d, time.Second), maxRetryDelay)
+			}
 		}
 	}
-	return time.Duration(1<<attempt) * time.Second
+	for _, hdr := range []string{"X-RateLimit-Reset", "RateLimit-Reset"} {
+		if s := strings.TrimSpace(h.Get(hdr)); s != "" {
+			if v, err := strconv.ParseInt(s, 10, 64); err == nil && v > 0 {
+				var d time.Duration
+				if v > 1_000_000_000 {
+					d = time.Unix(v, 0).Sub(now)
+				} else {
+					d = time.Duration(v) * time.Second
+				}
+				if d > 0 {
+					return min(max(d, time.Second), maxRetryDelay)
+				}
+			}
+		}
+	}
+	base := min(baseRetryDelay<<attempt, maxRetryDelay)
+	// Add up to 25% jitter so concurrent callers do not retry in lockstep.
+	jitter := time.Duration(rand.Int64N(int64(base/4) + 1))
+	return min(base+jitter, maxRetryDelay)
 }
 
 func sleepRetry(ctx context.Context, d time.Duration) bool {

@@ -279,6 +279,19 @@ func (c *coordinator) fallbackReadings(now time.Time, skip map[fallback.Account]
 				r.OpenAt = l.ResetsAt
 			}
 		}
+		useCredits := true
+		if cfg := c.cfg.Config(); cfg != nil && cfg.Options != nil {
+			if cfg.Options.FallbackUseCredits != nil {
+				useCredits = *cfg.Options.FallbackUseCredits
+			} else if cfg.Options.Fallback != nil && cfg.Options.Fallback.UseCredits != nil {
+				useCredits = *cfg.Options.Fallback.UseCredits
+			}
+		}
+		if r.Used >= 100 && moveAt <= 0 && useCredits && cliagent.HasCredits(a.Kind, a.ID) {
+			r.Used = 99
+			r.OpenAt = time.Time{}
+			unknownReset = false
+		}
 		if cfg := c.cfg.Config(); cfg != nil {
 			if rule, ok := cfg.AccountStopRule(a.Kind, a.ID); ok {
 				if blocked, _, openAt := evaluateAccountStopRule(rule, limits, now); blocked {

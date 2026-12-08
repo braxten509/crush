@@ -362,6 +362,11 @@
     <button type="button" class="switch" role="switch" aria-checked={Boolean(fallback.order.accounts_first)} aria-label="Try other accounts first" onclick={() => saveOrder({ ...fallback.order, accounts_first: !fallback.order.accounts_first })}></button>
   </div>
   <p class="quiet">For models and accounts without a fallback list, try other accounts on the same provider.</p>
+  <div class="row head">
+    <span class="name">Use Codex credits</span>
+    <button type="button" class="switch" role="switch" aria-checked={fallback.order.use_credits !== false} aria-label="Use Codex credits" onclick={() => saveOrder({ ...fallback.order, use_credits: fallback.order.use_credits === false })}></button>
+  </div>
+  <p class="quiet">Keep using a Codex account on its credits when its 5-hour or weekly bar hits 100%.</p>
   {#if fallback.error}<p class="error" role="alert">{fallback.error}</p>{/if}
 
   <div class="lists">

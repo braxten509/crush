@@ -850,3 +850,34 @@ func TestASwitchMarksWhatSeamlessSwitchingHides(t *testing.T) {
 	}
 	require.Equal(t, []bool{true, false}, marks, "the switch line is marked, the wait line is not")
 }
+
+func TestFallbackCodexCreditsToggle(t *testing.T) {
+	blocks := []config.FallbackBlock{
+		useBlock(config.TypeCodexCLI, "", "gpt-5.6-sol"),
+		useBlock(config.TypeCodexCLI, "codex-2", "gpt-5.6-sol"),
+	}
+	usage := map[string]float64{
+		"codex-cli/":        100,
+		"codex-cli/codex-2": 100,
+	}
+	// Default (credits allowed): fallback switches to codex-2 even at 100% bar.
+	c, sid := fallbackCoordinator(t, blocks, usage, nil)
+	cliagent.StoreAccountCredits(config.TypeCodexCLI, "codex-2", "233.50", false)
+	require.True(t, c.fallbackOnOut(t.Context(), sid, errOut))
+	require.Equal(t, "codex-2", chatModelOf(t, c, sid).Account)
+
+	// Per-run override off (Bug Bench default): fallback does not switch to codex-2.
+	off := false
+	c2, sid2 := fallbackCoordinator(t, blocks, usage, nil)
+	cliagent.StoreAccountCredits(config.TypeCodexCLI, "codex-2", "233.50", false)
+	c2.cfg.Config().Options.FallbackUseCredits = &off
+	c2.fallbackOnOut(t.Context(), sid2, errOut)
+	require.Equal(t, "", chatModelOf(t, c2, sid2).Account)
+
+	// Global FallbackOrder toggle off (normal Crush Settings toggle): also blocks credits.
+	c3, sid3 := fallbackCoordinator(t, blocks, usage, nil)
+	cliagent.StoreAccountCredits(config.TypeCodexCLI, "codex-2", "233.50", false)
+	c3.cfg.Config().Options.Fallback.UseCredits = &off
+	c3.fallbackOnOut(t.Context(), sid3, errOut)
+	require.Equal(t, "", chatModelOf(t, c3, sid3).Account)
+}

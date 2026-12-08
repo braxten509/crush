@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
@@ -205,4 +206,97 @@ func TestTinfoilEmbedderRejectsMalformedResponses(t *testing.T) {
 	_, err = emb.Embed(t.Context(), []string{"dup", "second"})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "duplicate index")
+}
+
+func TestTinfoilEmbedderRetries429AndHonorsCooldown(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if n == 1 {
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"message":"rate limit exceeded"}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{
+				{"index": 0, "embedding": []float32{3, 4}},
+			},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	providersMap := csync.NewMap[string, config.ProviderConfig]()
+	providersMap.Set("tinfoil-2", config.ProviderConfig{
+		ID:      "tinfoil-2",
+		BaseURL: srv.URL,
+		APIKey:  "test-key",
+	})
+	cfg := &config.Config{Providers: providersMap}
+
+	now := time.Now().Truncate(time.Second)
+	var sleeps []time.Duration
+	emb := &TinfoilEmbedder{
+		model:      DefaultModel,
+		cfgFunc:    func() *config.Config { return cfg },
+		httpClient: func(string) (*http.Client, error) { return srv.Client(), nil },
+		nowFn:      func() time.Time { return now },
+		sleepFn: func(_ context.Context, d time.Duration) bool {
+			sleeps = append(sleeps, d)
+			now = now.Add(d)
+			return true
+		},
+	}
+
+	vecs, err := emb.Embed(t.Context(), []string{"hello"})
+	require.NoError(t, err)
+	require.Len(t, vecs, 1)
+	require.Equal(t, int32(2), hits.Load())
+	require.Equal(t, []time.Duration{30 * time.Second}, sleeps)
+	require.Equal(t, 1, emb.CooldownHits())
+
+	// A caller whose deadline is shorter than an active cooldown fails fast
+	// without hitting the server.
+	emb.noteRateLimit(30 * time.Second)
+	shortCtx, cancel := context.WithDeadline(t.Context(), now.Add(5*time.Second))
+	defer cancel()
+	_, err = emb.Embed(shortCtx, []string{"search query"})
+	require.ErrorIs(t, err, ErrRateLimited)
+	require.Equal(t, int32(2), hits.Load())
+}
+
+func TestTinfoilEmbedderStopsImmediatelyOnQuota429(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"code":"insufficient_quota","message":"key spending limit reached"}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	providersMap := csync.NewMap[string, config.ProviderConfig]()
+	providersMap.Set("tinfoil-2", config.ProviderConfig{
+		ID:      "tinfoil-2",
+		BaseURL: srv.URL,
+		APIKey:  "test-key",
+	})
+	cfg := &config.Config{Providers: providersMap}
+
+	var sleeps int
+	emb := &TinfoilEmbedder{
+		model:      DefaultModel,
+		cfgFunc:    func() *config.Config { return cfg },
+		httpClient: func(string) (*http.Client, error) { return srv.Client(), nil },
+		sleepFn: func(context.Context, time.Duration) bool {
+			sleeps++
+			return true
+		},
+	}
+
+	_, err := emb.Embed(t.Context(), []string{"hello"})
+	require.ErrorIs(t, err, ErrTinfoilQuota)
+	require.Equal(t, int32(1), hits.Load())
+	require.Equal(t, 0, sleeps)
 }

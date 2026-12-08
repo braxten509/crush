@@ -611,7 +611,10 @@ function readMissing() {
   if (!connected || !metersActive()) return;
   if (globalThis.document?.visibilityState === "hidden") return;
   const now = Date.now();
-  for (const kind of checkingKinds(fallback.accounts, limits.byKind)) {
+  // Tools without sign-ins have no account to wait on: one still without a
+  // reading (its first read skipped while the window was hidden) is missing.
+  const unread = LOGINLESS_KINDS.filter((kind) => !readTime(limits.byKind[kind]?.read_at));
+  for (const kind of new Set([...checkingKinds(fallback.accounts, limits.byKind), ...unread])) {
     if (now - (askedAt.get(kind) ?? 0) < MISSING_EVERY_MS[kind]) continue;
     readKind(kind);
   }

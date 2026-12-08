@@ -108,12 +108,20 @@ func (b *Backend) SetConfigFieldAs(workspaceID string, local bool, scope config.
 		return err
 	}
 	o := ws.ops()
+	var writeErr error
 	if !local {
-		return b.writeConfig(ws, func() error {
+		writeErr = b.writeConfig(ws, func() error {
 			return o.mutateConfig(func() error { return ws.Cfg.SetConfigFieldGuarded(scope, key, value, refuseCPUChange) })
 		})
+	} else {
+		writeErr = b.writeConfig(ws, func() error { return o.SetConfigField(scope, key, value) })
 	}
-	return b.writeConfig(ws, func() error { return o.SetConfigField(scope, key, value) })
+	if writeErr == nil && key == "options.auto_embed_chats" {
+		if enabled, ok := value.(bool); ok {
+			b.SyncChatSearchSetting(enabled)
+		}
+	}
+	return writeErr
 }
 
 // refuseCPUChange refuses a config edit that could change the CPU setting.

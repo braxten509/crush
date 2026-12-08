@@ -358,6 +358,9 @@ const ROUTES: &[(&str, &str)] = &[
     ("DELETE", "auth/cli/{kind}"),
     ("GET", "saved-sessions"),
     ("POST", "saved-sessions"),
+    ("GET", "chat-search"),
+    ("GET", "chat-search/status"),
+    ("POST", "chat-search/index"),
     ("POST", "questions/answer"),
     ("POST", "questions/cancel"),
     ("GET", "questions/pending"),
@@ -2780,6 +2783,7 @@ mod tests {
         design.extend(LOCK_ROUTES.iter().copied());
         design.extend([("GET", "/v1/local-models"), ("POST", "/v1/local-models/load"), ("POST", "/v1/local-models/unload"), ("POST", "/v1/local-models/size")]);
         design.extend([("GET", "git/branches"), ("POST", "sessions/{sid}/git/branch"), ("DELETE", "sessions/{sid}/git/branch")]);
+        design.extend([("GET", "chat-search"), ("GET", "chat-search/status"), ("POST", "chat-search/index")]);
         design.sort();
         assert_eq!(listed, design, "the route list is design 1.3's table, 5-6's 6.5, the fallback, other-folder, catalog and last-pick routes, no more and no less");
         for (method, pattern) in ROUTES {

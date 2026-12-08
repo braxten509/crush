@@ -52,11 +52,76 @@
   let failed = $state(false);
   let list = $state(null);
   let shownCount = $state(PAGE);
+  let hybridRows = $state([]);
+  let hybridFor = $state("");
+  let hybridFolder = $state("");
+  let searchSeq = 0;
 
-  // What the list draws: the first shownCount chats (rows keeps them all; a
-  // query searches them all). These are rows' first entries and share its indexes.
-  const shownRows = $derived(query ? rows : rows.slice(0, shownCount));
-  const hiddenCount = $derived(rows.length - shownRows.length);
+  // Run hybrid meaning + word search on the engine as the user types.
+  $effect(() => {
+    const q = query.trim();
+    const targetFolder = folder;
+    if (!q) {
+      hybridRows = [];
+      hybridFor = "";
+      hybridFolder = "";
+      return;
+    }
+    if (hybridFolder !== targetFolder) {
+      hybridRows = [];
+      hybridFor = "";
+      hybridFolder = targetFolder;
+    }
+    const seq = ++searchSeq;
+    const timer = setTimeout(() => {
+      api
+        .searchChats(q, targetFolder, 50)
+        .then((hits) => {
+          if (seq !== searchSeq) return;
+          const mapped = (Array.isArray(hits) ? hits : []).map((h) => ({
+            ID: h.id,
+            Title: h.title,
+            Directory: h.directory,
+            DataDirectory: h.data_dir,
+            UpdatedAt: h.updated_at,
+            CreatedAt: h.created_at,
+          }));
+          hybridRows = mapped;
+          hybridFor = q;
+          hybridFolder = targetFolder;
+        })
+        .catch(() => {
+          if (seq !== searchSeq) return;
+          hybridRows = [];
+          hybridFor = "";
+          hybridFolder = "";
+        });
+    }, 180);
+    return () => clearTimeout(timer);
+  });
+
+  const hasHybrid = $derived(query.trim() !== "" && hybridFor === query.trim() && hybridFolder === folder && hybridRows.length > 0);
+
+  // Merge hybrid hits (ranked best-first) with any local title matches not yet indexed.
+  const shownRows = $derived.by(() => {
+    const q = query.trim();
+    if (!q) return rows.slice(0, shownCount);
+    if (!hasHybrid) return rows;
+    const seen = new Set(hybridRows.map((r) => `${r.ID}#${r.DataDirectory || ""}`));
+    const localTitles = rows.map((r) => r.Title ?? "");
+    const localMatches = wordFind(q, localTitles).map((m) => rows[m.index]);
+    const extra = localMatches.filter((r) => !seen.has(`${r.ID}#${r.DataDirectory || ""}`));
+    return [...hybridRows, ...extra];
+  });
+  const hiddenCount = $derived(query.trim() ? 0 : rows.length - shownRows.length);
+
+  // When hybrid results are active, keep every row in its backend-ranked order
+  // while still underlining any literal query words in the title.
+  function hybridFind(q, strings) {
+    if (!hasHybrid) return wordFind(q, strings);
+    const literal = new Map(wordFind(q, strings).map((m) => [m.index, m.matched]));
+    return strings.map((_, index) => ({ index, matched: literal.get(index) ?? [] }));
+  }
 
   const now = $derived(secondNow());
   const help = $derived(
@@ -150,7 +215,7 @@
     target = null;
   }
 
-  const targetRow = () => rows.find((row) => row.ID === target) ?? null;
+  const targetRow = () => shownRows.find((row) => row.ID === target) ?? rows.find((row) => row.ID === target) ?? null;
 
   // A click during rename or delete does not change the row (2.5).
   $effect(() => {
@@ -165,8 +230,10 @@
     const title = renameText.trim();
     leave();
     if (!row || title === "" || title === row.Title) return;
-    const at = rows.indexOf(row);
-    rows[at] = { ...row, Title: title };
+    const at = rows.findIndex((r) => r.ID === row.ID);
+    if (at >= 0) rows[at] = { ...rows[at], Title: title };
+    const hat = hybridRows.findIndex((r) => r.ID === row.ID);
+    if (hat >= 0) hybridRows[hat] = { ...hybridRows[hat], Title: title };
     try {
       await api.changeSavedSession({ DiscardEmpty: false, Session: { ...row, Title: title }, Remove: false });
     } catch (error) {
@@ -189,9 +256,11 @@
     const row = targetRow();
     leave();
     if (!row) return;
-    const at = rows.indexOf(row);
-    rows = rows.filter((r) => r !== row);
-    selected = rows.length === 0 ? -1 : Math.min(at, rows.length - 1);
+    const at = shownRows.findIndex((r) => r.ID === row.ID);
+    rows = rows.filter((r) => r.ID !== row.ID);
+    hybridRows = hybridRows.filter((r) => r.ID !== row.ID);
+    const remaining = shownRows.length;
+    selected = remaining === 0 ? -1 : Math.min(Math.max(at, 0), remaining - 1);
     try {
       await api.changeSavedSession({ DiscardEmpty: false, Session: row, Remove: true });
     } catch (error) {
@@ -295,7 +364,7 @@
   {:else if rows.length === 0}
     <p class="state">{folder ? "No saved chats in this folder yet" : "No saved chats yet"}</p>
   {/if}
-  {#if loaded && rows.length > 0}
+  {#if loaded && (rows.length > 0 || hasHybrid)}
     <FilterList
       bind:this={list}
       items={shownRows}
@@ -303,7 +372,7 @@
       groups={() => (folder ? folderName(folder, leftList.home) : "Recent")}
       info={(row) => (folder ? humanizeTime(Number(row.UpdatedAt ?? 0), now) : infoText(row, leftList.home, now))}
       {query}
-      find={wordFind}
+      find={hybridFind}
       bind:selected
       onChoose={(row) => open(row)}
       label="Sessions"

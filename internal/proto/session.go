@@ -100,6 +100,12 @@ type VaultState struct {
 	Open   bool `json:"open"`
 }
 
+// IndexChatRequest asks the engine to index a closed chat for hybrid search.
+type IndexChatRequest struct {
+	SessionID string `json:"session_id"`
+	Dir       string `json:"dir,omitempty"`
+}
+
 // KeptSkill is a skill turned on for a whole session.
 type KeptSkill struct {
 	ID   string `json:"id"`

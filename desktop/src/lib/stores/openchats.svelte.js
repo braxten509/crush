@@ -180,6 +180,7 @@ export async function closeListed(id, { mustStop = false } = {}) {
   if (mustStop && !(await stopped)) return false;
   // Keep cleanup on the original chat's engine even after switching folders.
   stopped.then(() => api.closeSessionBranch(id, dir)).catch(() => {});
+  stopped.then(() => api.indexChat(id, dir)).catch(() => {});
   const wasShown = sessions.currentId === id;
   removing.add(id);
   openChats.list = openChats.list.filter((c) => c.id !== id);

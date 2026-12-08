@@ -142,7 +142,11 @@ func (b *Backend) DeleteSession(ctx context.Context, workspaceID, sessionID stri
 	if err != nil {
 		return err
 	}
-	return o.DeleteSession(ctx, sessionID)
+	if err := o.DeleteSession(ctx, sessionID); err != nil {
+		return err
+	}
+	b.RemoveChatFromSearch(ctx, sessionID, o.Cfg.Config().Options.DataDirectory)
+	return nil
 }
 
 // SetKeptSkill turns a skill on or off for a whole session.
@@ -297,7 +301,15 @@ func (b *Backend) ChangeSavedSession(ctx context.Context, workspaceID string, ch
 	if change.DiscardEmpty {
 		return o.DiscardEmptySession(ctx, change.Session.ID)
 	}
-	return o.ChangeSavedSession(ctx, change.Session, change.Remove)
+	if err := o.ChangeSavedSession(ctx, change.Session, change.Remove); err != nil {
+		return err
+	}
+	if change.Remove {
+		b.RemoveChatFromSearch(ctx, change.Session.ID, change.Session.DataDirectory)
+	} else if change.Session.Title != "" {
+		b.RenameChatInSearch(ctx, change.Session.ID, change.Session.DataDirectory, change.Session.Title)
+	}
+	return nil
 }
 
 // ReadSavedSession reads a chat of the registered folder dir from that

@@ -22,7 +22,13 @@ func (b *Backend) LockSession(ctx context.Context, workspaceID, sessionID, passw
 	if err != nil {
 		return session.Session{}, err
 	}
-	return o.lockSession(ctx, sessionID, password)
+	sess, err := o.lockSession(ctx, sessionID, password)
+	if err == nil {
+		if purgeErr := b.PurgeChatFromSearch(ctx, sessionID); purgeErr != nil {
+			return sess, purgeErr
+		}
+	}
+	return sess, err
 }
 
 // UnlockSession unlocks a locked chat; with stop, for good ("Stop locking

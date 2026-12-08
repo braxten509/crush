@@ -197,6 +197,30 @@ func (c *controllerV1) sessionEndpoints() []apigen.Endpoint {
 			Fails(404, 500).
 			Build(),
 
+		route(c, rpc.SearchChats, c.searchChats).
+			Summary("Hybrid word and meaning search across indexed chats").
+			Tags("sessions").
+			PathParam("id", "Workspace ID").
+			QueryParam("q", "Search query").
+			QueryParam("folder", "Optional folder filter").
+			QueryParam("limit", "Maximum results to return").
+			Fails(404, 500).
+			Build(),
+
+		route(c, rpc.ChatSearchStatus, c.chatSearchStatus).
+			Summary("Get chat search indexing status").
+			Tags("sessions").
+			PathParam("id", "Workspace ID").
+			Fails(404, 500).
+			Build(),
+
+		route(c, rpc.IndexChat, c.indexChat, decodeErrorMessage("invalid chat index request")).
+			Summary("Index a closed chat for hybrid search").
+			Tags("sessions").
+			PathParam("id", "Workspace ID").
+			Fails(400, 404, 500).
+			Build(),
+
 		route(c, rpc.ChangeSavedSession, c.changeSavedSession, decodeErrorMessage("invalid saved chat")).
 			Summary("Rename or delete a saved chat").
 			Tags("sessions").

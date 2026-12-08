@@ -11,6 +11,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/backend"
+	"github.com/charmbracelet/crush/internal/chatsearch"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/lockedchats"
 	"github.com/charmbracelet/crush/internal/message"
@@ -213,6 +214,25 @@ func (c *controllerV1) listSavedSessions(r *http.Request, _ rpc.Empty) ([]sessio
 	// ?folder=DIR lists only that folder's.
 	folders, _ := strconv.Atoi(r.URL.Query().Get("folders"))
 	return c.backend.ListRecentSavedSessions(r.Context(), r.PathValue("id"), r.URL.Query().Get("selected"), max(folders, 0), r.URL.Query().Get("folder"))
+}
+
+// searchChats runs hybrid word + meaning search across indexed chats.
+func (c *controllerV1) searchChats(r *http.Request, _ rpc.Empty) ([]chatsearch.Result, error) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	return c.backend.SearchChats(r.Context(), r.PathValue("id"), r.URL.Query().Get("q"), r.URL.Query().Get("folder"), limit)
+}
+
+// chatSearchStatus returns background indexing progress and indexed count.
+func (c *controllerV1) chatSearchStatus(r *http.Request, _ rpc.Empty) (chatsearch.Status, error) {
+	return c.backend.ChatSearchStatus(r.Context(), r.PathValue("id"))
+}
+
+// indexChat queues a closed chat for background embedding when enabled.
+func (c *controllerV1) indexChat(r *http.Request, req proto.IndexChatRequest) (rpc.Empty, error) {
+	if req.SessionID == "" {
+		return rpc.Empty{}, badRequest("session_id is required")
+	}
+	return rpc.Empty{}, c.backend.IndexChat(r.Context(), r.PathValue("id"), req.Dir, req.SessionID)
 }
 
 // changeSavedSession renames or deletes a saved chat, or discards an

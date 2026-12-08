@@ -14,6 +14,7 @@
   import { slidePage } from "../../lib/motion.js";
   import { closeSettings, settingsPage, settingsSections } from "../../lib/settings/page.svelte.js";
   import { runAction } from "../../lib/actions.js";
+  import { api } from "../../lib/engine/api.js";
   import { crushDirs, open_link, remotePasswordExists } from "../../lib/engine/commands.js";
   import { refreshModels } from "../../lib/models/store.svelte.js";
   import {
@@ -33,6 +34,7 @@
     setLaunchTarget,
     setSidebarShown,
     toggleAgentCpus,
+    toggleAutoEmbedChats,
     toggleComposerFocusOnly,
     toggleCodexAPICompactBeforePriceStep,
     toggleThoughtLine,
@@ -52,6 +54,7 @@
   let stallRetry = $state(String(options().stall_retry_seconds ?? DEFAULT_STALL_RETRY));
   let cpus = $state(String(options().agent_cpus ?? ""));
   let hasPassword = $state(false);
+  let chatSearch = $state(null);
   let editing = $state(""); // the focused field: check-in, tool limit, stuck-reply wait, CPUs, or ""
   let atFocus = ""; // its text when it took the focus
   let saving = $state({}); // key → true while its save is in flight
@@ -94,6 +97,37 @@
 
   const memoryText = $derived(Number(options().memory_limit_gb) > 0 ? `${options().memory_limit_gb} GB` : "No limit");
   const styleLabel = $derived(NOTIFICATION_STYLES.find((s) => s.id === notificationStyle())?.label ?? "Auto");
+  const chatSearchSub = $derived.by(() => {
+    const base = "Uses Tinfoil (nomic-embed-text) when a chat closes and updates if you add more later";
+    if (!chatSearch) return base;
+    if (chatSearch.running) {
+      const done = Number(chatSearch.done ?? 0) + Number(chatSearch.skipped ?? 0);
+      const total = Number(chatSearch.total ?? 0);
+      return total > 0 ? `Indexing older chats… ${done}/${total}` : "Indexing older chats…";
+    }
+    if (chatSearch.last_error) return `${base} · Last error: ${chatSearch.last_error}`;
+    const n = Number(chatSearch.indexed_chats ?? 0);
+    return n > 0 ? `${base} · ${n.toLocaleString("en-US")} chats indexed` : base;
+  });
+
+  $effect(() => {
+    if (section !== "work") return;
+    let alive = true;
+    const poll = () => {
+      api
+        .chatSearchStatus()
+        .then((st) => {
+          if (alive) chatSearch = st;
+        })
+        .catch(() => {});
+    };
+    poll();
+    const id = setInterval(poll, 3000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  });
 
   // A field saves on Enter and when it loses the focus.
   async function saveCheckIn() {
@@ -290,6 +324,28 @@
       </div>
       {#if saving.stall_retry}<span class="saving-text">Saving…</span>{/if}
       <span class="field"><input type="text" inputmode="numeric" disabled={Boolean(saving.stall_retry)} bind:value={stallRetry} onfocus={() => ((editing = "stall_retry"), (atFocus = stallRetry))} onblur={saveStallRetry} onkeydown={fieldKey} aria-label="Seconds before a stuck reply is asked again" /><span class="unit">seconds</span></span>
+    </div>
+    <div class="row" class:saving={Boolean(saving.auto_embed_chats)}>
+      <div class="label-col">
+        <span class="name">Auto-index closed chats for search</span>
+        <span class="sub">{chatSearchSub}</span>
+      </div>
+      {#if saving.auto_embed_chats}<span class="saving-text">Saving…</span>{/if}
+      <button
+        type="button"
+        class="switch"
+        role="switch"
+        disabled={Boolean(saving.auto_embed_chats)}
+        aria-checked={options().auto_embed_chats === true}
+        aria-label="Auto-index closed chats for search"
+        onclick={() =>
+          runSave("auto_embed_chats", async () => {
+            await toggleAutoEmbedChats();
+            api
+              .chatSearchStatus()
+              .then((st) => (chatSearch = st))
+              .catch(() => {});
+          })}></button>
     </div>
     <div class="row">
       <span class="name">Sub-agent instructions</span>

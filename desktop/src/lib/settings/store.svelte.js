@@ -242,6 +242,16 @@ export async function toggleCodexAPICompactBeforePriceStep() {
   }
 }
 
+export async function toggleAutoEmbedChats() {
+  const next = !(options().auto_embed_chats === true);
+  try {
+    await setOption("options.auto_embed_chats", next);
+    notify("info", next ? "Closed chats will be indexed with Tinfoil for search" : "Auto-indexing closed chats turned off");
+  } catch (error) {
+    notify("error", errorText(error));
+  }
+}
+
 // -- Memory limit (memory_limit.go:78-90) --
 
 // → {value: GB number, 0 for none} or {error}

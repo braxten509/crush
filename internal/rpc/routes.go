@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
+	"github.com/charmbracelet/crush/internal/chatsearch"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -58,6 +59,9 @@ var (
 	ChangeSavedSession   = Op[session.CatalogChange, struct{}]{Method: post, Path: "/v1/workspaces/{id}/saved-sessions"}
 	GetSavedSession      = Op[Empty, proto.Session]{Method: get, Path: "/v1/workspaces/{id}/saved-sessions/{sid}"}
 	SavedSessionMessages = Op[Empty, []proto.Message]{Method: get, Path: "/v1/workspaces/{id}/saved-sessions/{sid}/messages"}
+	SearchChats          = Op[Empty, []chatsearch.Result]{Method: get, Path: "/v1/workspaces/{id}/chat-search"}
+	ChatSearchStatus     = Op[Empty, chatsearch.Status]{Method: get, Path: "/v1/workspaces/{id}/chat-search/status"}
+	IndexChat            = Op[proto.IndexChatRequest, Empty]{Method: post, Path: "/v1/workspaces/{id}/chat-search/index"}
 	ListSessions         = Op[Empty, []proto.Session]{Method: get, Path: "/v1/workspaces/{id}/sessions"}
 	CreateSession        = Op[proto.Session, proto.Session]{Method: post, Path: "/v1/workspaces/{id}/sessions"}
 	GetSession           = Op[Empty, proto.Session]{Method: get, Path: "/v1/workspaces/{id}/sessions/{sid}"}

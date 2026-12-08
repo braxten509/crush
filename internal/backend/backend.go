@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/chatsearch"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/localmodel"
@@ -155,6 +156,9 @@ type Backend struct {
 	// It is keyed by the workspace and cleaned up by the teardown hook.
 	promptWatchersMu sync.Mutex
 	promptWatchers   map[*Workspace]*promptWatcher
+
+	chatSearchMu sync.Mutex
+	chatSearch   *chatsearch.Service
 }
 
 // New creates a new [Backend]. The returned backend routes MCP channel
@@ -176,7 +180,10 @@ func New(ctx context.Context, cfg *config.ConfigStore, shutdownFn ShutdownFunc) 
 		promptWatchers: make(map[*Workspace]*promptWatcher),
 	}
 	b.startChannelRouter()
-	go func() { <-ctx.Done(); localmodel.Default.Close() }()
+	if cfg != nil && cfg.Config() != nil && cfg.Config().Options != nil && cfg.Config().Options.AutoEmbedChats {
+		b.SyncChatSearchSetting(true)
+	}
+	go func() { <-ctx.Done(); localmodel.Default.Close(); b.closeChatSearch() }()
 	return b
 }
 

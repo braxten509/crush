@@ -309,6 +309,12 @@ export const api = {
   },
   // session.CatalogChange {DiscardEmpty, Session, Remove}.
   changeSavedSession: (change) => post("saved-sessions", change),
+  searchChats: (q, folder = "", limit = 50) => {
+    const query = { q, ...(folder ? { folder } : {}), ...(limit > 0 ? { limit: String(limit) } : {}) };
+    return get("chat-search", query);
+  },
+  chatSearchStatus: () => get("chat-search/status"),
+  indexChat: (session_id, dir = "") => post("chat-search/index", { session_id, ...(dir ? { dir } : {}) }),
 
   answerQuestions: (answer) => post("questions/answer", answer),
   cancelQuestions: (batchId) => post("questions/cancel", { batch_request_id: batchId }),

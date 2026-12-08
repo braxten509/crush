@@ -15,19 +15,23 @@ import (
 // every chat on a server shares one check of its proof.
 var tinfoilClients sync.Map
 
-// tinfoilHTTPClient is the client for a Tinfoil base URL: before it sends
+// TinfoilHTTPClient is the client for a Tinfoil base URL: before it sends
 // anything, it checks the server's proof that it runs Tinfoil's published
 // code in a secure enclave, and it encrypts each request body so only that
 // enclave can read it (owner, 2026-10-26). It refuses any other server.
 // The check waits for the first request, so building a model never waits
 // on the network.
-func tinfoilHTTPClient(baseURL string) (*http.Client, error) {
+func TinfoilHTTPClient(baseURL string) (*http.Client, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || u.Host == "" {
 		return nil, fmt.Errorf("tinfoil: bad base URL %q", baseURL)
 	}
 	c, _ := tinfoilClients.LoadOrStore(u.Host, &http.Client{Transport: &tinfoilTransport{host: u.Host}})
 	return c.(*http.Client), nil
+}
+
+func tinfoilHTTPClient(baseURL string) (*http.Client, error) {
+	return TinfoilHTTPClient(baseURL)
 }
 
 // verifiedTinfoilTransport checks a Tinfoil server's proof and returns the

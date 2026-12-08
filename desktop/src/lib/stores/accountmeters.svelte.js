@@ -46,7 +46,7 @@ const metersActive = () => accountMeters.on || accountMeters.totalsOn || account
 // The tools with sign-ins (config.AccountKinds), then those without.
 const GROK = "grok-cli";
 const SIGN_IN_KINDS = [CLAUDE, CODEX, GROK, AGY];
-const LOGINLESS_KINDS = ["opencode-cli"];
+const LOGINLESS_KINDS = ["opencode-cli", "commandcode-cli"];
 const LIST_KINDS = [...SIGN_IN_KINDS, ...LOGINLESS_KINDS];
 
 const TEN_MINUTES = 10 * 60_000;
@@ -70,6 +70,7 @@ const TOOL_NAMES = {
   [GROK]: "Grok",
   "agy-cli": "Agy",
   "opencode-cli": "Opencode Go",
+  "commandcode-cli": "Command Code",
 };
 
 // The columns every tool shares (owner, 2026-10-25), and the window each
@@ -124,7 +125,7 @@ export function listedKinds(accounts, byKind = {}, { cliSignedIn = null } = {}) 
       if (known.length > 0) return known.some((a) => a.signed_in);
       return kind === AGY && Boolean(readTime(byKind[kind]?.read_at));
     }
-    if (kind === "opencode-cli" && cliSignedIn && cliSignedIn[kind] === false) return false;
+    if (LOGINLESS_KINDS.includes(kind) && cliSignedIn && cliSignedIn[kind] === false) return false;
     return Boolean(readTime(byKind[kind]?.read_at));
   });
 }
@@ -447,7 +448,7 @@ export function modelTotalWindows({
   cliSignedIn = null,
 } = {}) {
   if (!kind) return [];
-  if (kind === "opencode-cli" && cliSignedIn && cliSignedIn[kind] === false) return [];
+  if (LOGINLESS_KINDS.includes(kind) && cliSignedIn && cliSignedIn[kind] === false) return [];
   const known = (accounts ?? []).filter((a) => a.kind === kind);
   let logins;
   if (known.length > 0) {
@@ -588,7 +589,7 @@ export function accountPollConnected(on) {
 function readKind(kind) {
   if (globalThis.document?.visibilityState === "hidden") return;
   const cliSignedIn = cliState.loaded ? cliState.providers : null;
-  if (kind === "opencode-cli" && cliSignedIn?.[kind] === false) return;
+  if (LOGINLESS_KINDS.includes(kind) && cliSignedIn?.[kind] === false) return;
   // A tool without sign-ins is read even before it is listed: its first
   // reading is what lists it.
   if (SIGN_IN_KINDS.includes(kind) && !listedKinds(fallback.accounts, limits.byKind, { cliSignedIn }).includes(kind)) return;

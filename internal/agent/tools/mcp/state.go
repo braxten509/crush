@@ -96,6 +96,11 @@ type ClientInfo struct {
 	// claude/channel capability and opted in via --channels or
 	// channel_enabled in config).
 	Channel bool
+
+	// Instructions is the server's own usage note from its initialize reply,
+	// kept here so it survives the server being put to sleep (which clears
+	// Client while State stays connected).
+	Instructions string
 }
 
 // SubscribeEvents returns a channel for MCP events.
@@ -203,6 +208,11 @@ func updateState(name string, state State, err error, client *ClientSession, cou
 	info.Client = client
 	info.Counts = counts
 	info.Channel = client != nil && client.channel
+	if client != nil && client.ClientSession != nil {
+		if res := client.InitializeResult(); res != nil {
+			info.Instructions = res.Instructions
+		}
+	}
 	for _, opt := range opts {
 		opt(&info)
 	}
@@ -212,6 +222,7 @@ func updateState(name string, state State, err error, client *ClientSession, cou
 	case StateDisabled:
 		info.Config = config.MCPConfig{}
 		info.PendingConfig = nil
+		info.Instructions = ""
 	case StateError:
 		// A session that has errored is dead to us: close it so the child
 		// process and its stdio pipes are released, and clear its registry

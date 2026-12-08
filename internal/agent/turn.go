@@ -689,7 +689,7 @@ func (t *turn) buildSystemPrompt() ([]fantasy.AgentTool, string, error) {
 		if server.State != mcp.StateConnected {
 			continue
 		}
-		if s := server.Client.InitializeResult().Instructions; s != "" {
+		if s := server.Instructions; s != "" {
 			instructions.WriteString(s)
 			instructions.WriteString("\n\n")
 		}

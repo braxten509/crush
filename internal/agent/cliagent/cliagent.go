@@ -305,6 +305,9 @@ func (m *Model) Run(ctx context.Context, t Turn) error {
 		return runACP(ctx, m, t, "opencode", []string{"acp"}, true)
 	case config.TypeAGYCLI:
 		return runAGY(ctx, m, t)
+	case config.TypeCommandCodeCLI:
+		// Command Code's ACP agent; the model is set on its session.
+		return runACP(ctx, m, t, "commandcode", []string{"acp"}, true)
 	}
 	return fmt.Errorf("unknown agent CLI %q", m.Kind)
 }

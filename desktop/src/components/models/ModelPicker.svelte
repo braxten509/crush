@@ -40,7 +40,7 @@
   // The chat's own model (the last pick with no chat open), or the compaction model.
   const current = $derived((type === "compact" ? modelData.cfg?.models?.compact : coderModel(modelData).selected) ?? {});
   const hidden = $derived(signedOutCLIs({ accounts: fallback.accounts, accountsLoaded: fallback.loaded, cliSignedIn: cliState.providers, cliLoaded: cliState.loaded, cfg: modelData.cfg }));
-  const built = $derived(modelData.cfg ? buildGroups({ catalog: modelData.catalog, cfg: modelData.cfg, type, current, hidden }) : { items: [], selectedKey: "", prunedRecent: null });
+  const built = $derived(modelData.cfg ? buildGroups({ catalog: modelData.catalog, cfg: modelData.cfg, type, current, hidden, hideKeyless: !onboarding }) : { items: [], selectedKey: "", prunedRecent: null });
   const items = $derived(built.items);
   const placeholder = $derived(onboarding ? "Find your fave" : compact ? "Choose the model that compacts API chats" : "Choose a model for this chat");
   const chosenItem = $derived(selected >= 0 ? items[selected] : null);

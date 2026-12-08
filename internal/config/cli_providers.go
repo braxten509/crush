@@ -19,6 +19,10 @@ const (
 	TypeAGYCLI         catwalk.Type = "agy-cli"
 	TypeOpenCodeCLI    catwalk.Type = "opencode-cli"
 	TypeOpenCodeZenCLI catwalk.Type = "opencode-zen-cli"
+	// TypeCommandCodeCLI is Command Code's own CLI, run over ACP. Its Go
+	// plan pays only inside the CLI: the Provider API refuses Go keys
+	// (owner, 2026-12-08).
+	TypeCommandCodeCLI catwalk.Type = "commandcode-cli"
 )
 
 // IsCLIProviderType reports whether t is driven through an agent CLI.
@@ -138,6 +142,20 @@ var cliProviders = []cliProvider{
 			{ID: "opencode/nemotron-3.5-super-vl-free", Name: "Nemotron 3.5 Super VL Free", ContextWindow: 1_048_576, DefaultMaxTokens: 131_072},
 		},
 	}, "opencode/deepseek-v4.1-flash-free"},
+	{"commandcode", ProviderConfig{
+		ID:       string(TypeCommandCodeCLI),
+		Name:     "Command Code",
+		Type:     TypeCommandCodeCLI,
+		FlatRate: true,
+		Models: cliModels(
+			"deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash",
+			"z-ai/glm-5.3-flash", "GLM-5.3 Flash",
+			"zai-org/GLM-5.3", "GLM-5.3",
+			"moonshotai/Kimi-K3", "Kimi K3",
+			"MiniMaxAI/MiniMax-M3", "MiniMax M3",
+			"Qwen/Qwen3.8-Max", "Qwen 3.8 Max",
+		),
+	}, "deepseek/deepseek-v4.1-flash"},
 }
 
 // cliModels builds models from id, name pairs. These CLIs don't report

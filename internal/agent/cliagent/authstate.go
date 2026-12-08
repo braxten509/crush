@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -29,8 +30,19 @@ func SignedIn(kind catwalk.Type) bool {
 		return openCodeAuthHas("opencode")
 	case config.TypeAGYCLI:
 		return accounts.SignedIn(kind, "")
+	case config.TypeCommandCodeCLI:
+		return fileHasBytes(filepath.Join(commandCodeHome(), "auth.json"))
 	}
 	return false
+}
+
+// commandCodeHome is where Command Code keeps its login: ~/.commandcode.
+func commandCodeHome() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".commandcode")
 }
 
 // grokHome is where Grok keeps its login: GROK_HOME, else ~/.grok.
@@ -103,6 +115,12 @@ func SignOut(ctx context.Context, kind catwalk.Type) error {
 		return removeOpenCodeAuth("opencode")
 	case config.TypeClaudeCode, config.TypeCodexCLI, config.TypeGrokCLI, config.TypeAGYCLI:
 		err = accounts.SignOutOwn(ctx, kind)
+	case config.TypeCommandCodeCLI:
+		// Its auth.json also keeps keys pasted in /connect, so the CLI
+		// signs itself out rather than the file being removed.
+		if out, runErr := exec.CommandContext(ctx, "commandcode", "logout").CombinedOutput(); runErr != nil {
+			err = fmt.Errorf("commandcode logout: %w: %s", runErr, bytes.TrimSpace(out))
+		}
 	default:
 		return fmt.Errorf("cannot sign out of %s", kind)
 	}

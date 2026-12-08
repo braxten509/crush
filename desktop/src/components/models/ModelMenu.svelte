@@ -159,8 +159,13 @@
   const type = "large";
   const current = $derived(coder.selected);
   const hidden = $derived(signedOutCLIs({ accounts: fallback.accounts, accountsLoaded: fallback.loaded, cliSignedIn: cliState.providers, cliLoaded: cliState.loaded, cfg: modelData.cfg }));
-  const built = $derived(modelData.cfg ? buildGroups({ catalog: modelData.catalog, cfg: modelData.cfg, type, current, hidden }) : { items: [] });
-  const groups = $derived(menuGroups(built.items, addableProviders(modelData.cfg)));
+  const built = $derived(modelData.cfg ? buildGroups({ catalog: modelData.catalog, cfg: modelData.cfg, type, current, hidden, hideKeyless: true }) : { items: [] });
+  // "+ Add model" only for router accounts with a key, as the groups above.
+  const addable = $derived(addableProviders(modelData.cfg).filter(({ id }) => {
+    const p = modelData.cfg?.providers?.get?.(id);
+    return p?.has_api_key || p?.has_oauth;
+  }));
+  const groups = $derived(menuGroups(built.items, addable));
   const shownGroup = $derived(groups.find((g) => g.name === chosenGroup) ?? groups.find((g) => g.name === startGroup(groups, current)) ?? null);
   const searching = $derived(query.trim() !== "");
   const rows = $derived(searching ? searchRows(built.items, query) : (shownGroup?.items ?? []));

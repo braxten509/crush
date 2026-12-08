@@ -640,6 +640,12 @@ func (r *acpRun) handleResponse(id string, msg rpcMessage) (done bool, err error
 				return false, nil
 			}
 		}
+		if id == "set-effort" && r.name == "commandcode" {
+			// A level this model does not take: run on its own default.
+			if sid := r.session.Load(); sid != nil {
+				return r.startPrompt(*sid)
+			}
+		}
 		return true, fmt.Errorf("%s: %s", r.name, msg.Error.Message)
 	}
 	switch id {
@@ -681,6 +687,15 @@ func (r *acpRun) handleResponse(id string, msg rpcMessage) (done bool, err error
 		if err := r.t.Emit(Event{Type: EventSession, Session: sid}); err != nil {
 			return true, err
 		}
+		if r.name == "commandcode" {
+			// Command Code answers requests side by side and refuses a
+			// setting once a prompt runs, so each waits for the last.
+			if r.setModel {
+				_ = r.p.send(map[string]any{"jsonrpc": "2.0", "id": "set-model", "method": "session/set_config_option", "params": map[string]any{"sessionId": sid, "configId": "model", "value": r.m.ID}})
+				return false, nil
+			}
+			return r.commandCodeSetEffort(sid)
+		}
 		if r.setModel && r.name == "agy" {
 			// AGY's model option names the model without its effort.
 			_ = r.p.send(map[string]any{"jsonrpc": "2.0", "id": "set-model", "method": "session/set_model", "params": map[string]any{"sessionId": sid, "modelId": r.m.ID}})
@@ -690,13 +705,18 @@ func (r *acpRun) handleResponse(id string, msg rpcMessage) (done bool, err error
 		if r.name == "opencode" && r.t.Effort != "" {
 			_ = r.p.send(map[string]any{"jsonrpc": "2.0", "id": "set-effort", "method": "session/set_config_option", "params": map[string]any{"sessionId": sid, "configId": "effort", "value": r.t.Effort}})
 		}
-		_ = r.sendPrompt(sid, acpPromptID, withImagePaths(r.t.Prompt, r.t.Attachments))
-		r.steerMu.Lock()
-		r.prompts++
-		r.steerMu.Unlock()
-		r.prompted.Store(true)
-		if r.name == "agy" {
-			return false, r.noteAGYProgress()
+		return r.startPrompt(sid)
+	case "set-model":
+		if r.name == "commandcode" {
+			if sid := r.session.Load(); sid != nil {
+				return r.commandCodeSetEffort(*sid)
+			}
+		}
+	case "set-effort":
+		if r.name == "commandcode" {
+			if sid := r.session.Load(); sid != nil {
+				return r.startPrompt(*sid)
+			}
 		}
 	case acpPromptID:
 		if r.name == "agy" {
@@ -724,6 +744,30 @@ func (r *acpRun) handleResponse(id string, msg rpcMessage) (done bool, err error
 		}
 		return true, finishErr
 	}
+	return false, nil
+}
+
+// startPrompt sends the turn's prompt on session sid.
+func (r *acpRun) startPrompt(sid string) (bool, error) {
+	_ = r.sendPrompt(sid, acpPromptID, withImagePaths(r.t.Prompt, r.t.Attachments))
+	r.steerMu.Lock()
+	r.prompts++
+	r.steerMu.Unlock()
+	r.prompted.Store(true)
+	if r.name == "agy" {
+		return false, r.noteAGYProgress()
+	}
+	return false, nil
+}
+
+// commandCodeSetEffort sets the turn's effort on a Command Code session, or
+// sends the prompt at once when there is none; the prompt follows the
+// effort's answer.
+func (r *acpRun) commandCodeSetEffort(sid string) (bool, error) {
+	if r.t.Effort == "" {
+		return r.startPrompt(sid)
+	}
+	_ = r.p.send(map[string]any{"jsonrpc": "2.0", "id": "set-effort", "method": "session/set_config_option", "params": map[string]any{"sessionId": sid, "configId": "effort", "value": r.t.Effort}})
 	return false, nil
 }
 

@@ -13,6 +13,7 @@ export const AGENT_NAMES = {
   "grok-cli": "Grok",
   "agy-cli": "Antigravity",
   "opencode-cli": "OpenCode",
+  "commandcode-cli": "Command Code",
 };
 
 // An agent CLI's name; otherwise the provider's name from the providers list

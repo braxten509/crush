@@ -14,6 +14,9 @@ export const AGENT_CLIS = [
   { kind: "agy-cli", name: "Antigravity", login: ["agy"], accounts: true, terminal: true },
   { kind: "opencode-cli", name: "OpenCode Go", login: ["opencode", "auth", "login"], accounts: false, terminal: true },
   { kind: "opencode-zen-cli", name: "OpenCode Zen", login: ["opencode", "auth", "login"], accounts: false, terminal: true },
+  // Command Code's Go plan pays only inside its own CLI (owner,
+  // 2026-12-08); its login opens the browser from a terminal.
+  { kind: "commandcode-cli", name: "Command Code", login: ["commandcode", "login"], accounts: false, terminal: true },
 ];
 
 export function cliOf(kind) {
@@ -36,5 +39,6 @@ export function signedOutCLIs({ accounts = [], accountsLoaded = false, cliSigned
     const p = cfg?.providers?.get?.("opencode-cli");
     if (!p?.has_api_key && !p?.has_oauth) out.add("opencode-cli");
   }
+  if (cliLoaded && cliSignedIn?.["commandcode-cli"] === false) out.add("commandcode-cli");
   return out;
 }

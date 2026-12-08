@@ -154,6 +154,18 @@ func (c *ProviderConfig) HasAPIKey(resolver VariableResolver) bool {
 	return err == nil && v != ""
 }
 
+// MissingKey reports whether c is an API provider that needs a key and has
+// none: an api_key that does not resolve, or one of the always-listed
+// providers (Codex API, Tinfoil, OrcaRouter, Command Code) with no key. The
+// model pickers hide these (owner, 2026-12-08); agent CLIs, sign-ins and
+// keyless local servers stay.
+func (c *ProviderConfig) MissingKey(resolver VariableResolver) bool {
+	if IsCLIProviderType(c.Type) || c.OAuthToken != nil || c.HasAPIKey(resolver) {
+		return false
+	}
+	return c.APIKey != "" || c.ID == CodexAPIProviderID || IsTinfoilProvider(*c) || IsOrcaRouterProvider(*c) || IsCommandCodeProvider(*c)
+}
+
 // TestConnection checks that the provider accepts its API key. See
 // providers.TestConnection.
 func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {

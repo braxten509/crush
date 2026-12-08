@@ -15,7 +15,7 @@ export const DEFAULT_AUTO_COMPACT_TOKEN_LIMIT = 400_000;
 
 // The agent CLIs (internal/config/cli_providers.go:14-19); all five keep
 // their own context (autocompact.go:11-18).
-export const CLI_KINDS = new Set(["claude-code", "codex-cli", "grok-cli", "agy-cli", "opencode-cli"]);
+export const CLI_KINDS = new Set(["claude-code", "codex-cli", "grok-cli", "agy-cli", "opencode-cli", "commandcode-cli"]);
 
 export function nativeCompaction(kind) {
   return CLI_KINDS.has(kind);

@@ -410,7 +410,7 @@ func (b *Backend) AuthState(workspaceID string) (proto.AuthStateResponse, error)
 		return proto.AuthStateResponse{}, err
 	}
 	out := proto.AuthStateResponse{Providers: map[string]bool{}, Emails: map[string]string{}}
-	for _, kind := range []catwalk.Type{config.TypeGrokCLI, config.TypeAGYCLI, config.TypeOpenCodeCLI, config.TypeOpenCodeZenCLI} {
+	for _, kind := range []catwalk.Type{config.TypeGrokCLI, config.TypeAGYCLI, config.TypeOpenCodeCLI, config.TypeOpenCodeZenCLI, config.TypeCommandCodeCLI} {
 		signedIn := cliagent.SignedIn(kind)
 		out.Providers[string(kind)] = signedIn
 		if email := cliagent.LoginEmail(kind); signedIn && email != "" {

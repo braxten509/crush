@@ -7,6 +7,7 @@
 
 import { agyFamilies, agyModel, agyRows } from "./agy.js";
 import { cliOf } from "../accounts/clis.js";
+import { needsKeyFirst } from "./providers.js";
 
 const OPENAI = "openai";
 const XAI = "xai";
@@ -49,8 +50,11 @@ function subscriptionModels(providerId, configured) {
 // model}], selectedKey, prunedRecent (null when nothing was dropped)}.
 // `type` names the recent list ("large" for the chats' picks, "small" for the
 // helper); `current` is the model shown as chosen (the chat's own, or the
-// helper), never a folder-wide model.
-export function buildGroups({ catalog, cfg, type, current = null, hidden = null }) {
+// helper), never a folder-wide model. hideKeyless leaves out API providers
+// with no key (owner, 2026-12-08: keys are added in Settings → Accounts):
+// catalog providers the config lacks, and the always-listed ones
+// (needsKeyFirst) still without a key. First-run setup lists them all.
+export function buildGroups({ catalog, cfg, type, current = null, hidden = null, hideKeyless = false }) {
   current = current ?? {};
   const items = [];
   const byKey = new Map();
@@ -70,9 +74,16 @@ export function buildGroups({ catalog, cfg, type, current = null, hidden = null 
 
   // addCustomProviderGroups (models.go:430-470).
   const known = new Set(catalog.map((p) => p.id));
+  // Left out for having no key; their recent entries are kept, as a hidden
+  // provider's are, so adding the key brings them back.
+  const keyless = new Set();
   const custom = [];
   for (const [id, p] of cfg.providers) {
     if (p.disable || hidden?.has(id)) continue;
+    if (hideKeyless && needsKeyFirst(id, p)) {
+      keyless.add(id);
+      continue;
+    }
     if (!known.has(id)) custom.push({ id, name: p.name || id, p });
   }
   custom.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -84,9 +95,14 @@ export function buildGroups({ catalog, cfg, type, current = null, hidden = null 
 
   // addKnownProviderGroups (models.go:472-507).
   for (const provider of catalog) {
-    if (added.has(provider.id) || hidden?.has(provider.id)) continue;
+    if (added.has(provider.id) || hidden?.has(provider.id) || keyless.has(provider.id)) continue;
     const configured = cfg.providers.get(provider.id);
     if (configured?.disable) continue;
+    // The engine adds a catalog provider to the config once it has a key.
+    if (hideKeyless && !configured) {
+      keyless.add(provider.id);
+      continue;
+    }
     const shown = configured ? withConfiguredModels(provider, configured) : provider;
     const name = shown.name || provider.id;
     const account = subscriptionModels(provider.id, configured);
@@ -102,7 +118,7 @@ export function buildGroups({ catalog, cfg, type, current = null, hidden = null 
   const valid = [];
   const recentItems = [];
   for (const recent of recentList) {
-    if (hidden?.has(recent?.provider)) {
+    if (hidden?.has(recent?.provider) || keyless.has(recent?.provider)) {
       valid.push(recent);
       continue;
     }

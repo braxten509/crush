@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -211,6 +212,7 @@ var cliDiscovery = map[catwalk.Type]func(context.Context, string) ([]catwalk.Mod
 	TypeAGYCLI:         listModels(regexp.MustCompile(`^(\S+)\t(.+)$`), "", "models"),
 	TypeOpenCodeCLI:    openCodeModels("opencode-go", false),
 	TypeOpenCodeZenCLI: openCodeModels("opencode", true),
+	TypeCommandCodeCLI: discoverCommandCode,
 }
 
 // cliReportsContext lists the agent CLIs whose model catalogue carries real
@@ -424,6 +426,82 @@ func listModels(re *regexp.Regexp, trimPrefix string, args ...string) func(conte
 		}
 		return models, nil
 	}
+}
+
+// discoverCommandCode opens a throwaway Command Code ACP session and reads
+// its "model" and "effort" options. Their values are the ids its ACP takes
+// back (the --list-models text spells some differently, as
+// "qwen/qwen3.8-max" for "Qwen/Qwen3.8-Max"), with real names. The effort
+// option is the session's, so every model gets its levels.
+func discoverCommandCode(ctx context.Context, bin string) ([]catwalk.Model, error) {
+	line, err := rpcExchange(ctx, bin, []string{"acp"}, []any{
+		map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{
+			"protocolVersion": 1, "clientCapabilities": map[string]any{},
+		}},
+		map[string]any{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": map[string]any{
+			"cwd": os.TempDir(), "mcpServers": []any{},
+		}},
+	}, func(data []byte) bool {
+		var response struct {
+			ID json.RawMessage `json:"id"`
+		}
+		return json.Unmarshal(data, &response) == nil && strings.Trim(string(response.ID), `"`) == "2"
+	})
+	if err != nil {
+		return nil, err
+	}
+	return commandCodeSessionModels(line)
+}
+
+func commandCodeSessionModels(data []byte) ([]catwalk.Model, error) {
+	var response struct {
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Result struct {
+			ConfigOptions []struct {
+				ID           string `json:"id"`
+				CurrentValue string `json:"currentValue"`
+				Options      []struct {
+					Value string `json:"value"`
+					Name  string `json:"name"`
+				} `json:"options"`
+			} `json:"configOptions"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, fmt.Errorf("read Command Code models: %w", err)
+	}
+	if response.Error != nil {
+		return nil, fmt.Errorf("read Command Code models: %s", response.Error.Message)
+	}
+	var models []catwalk.Model
+	var levels []string
+	defaultEffort := ""
+	for _, option := range response.Result.ConfigOptions {
+		switch option.ID {
+		case "model":
+			for _, o := range option.Options {
+				if o.Value != "" {
+					models = append(models, cliModels(o.Value, cmp.Or(o.Name, o.Value))...)
+				}
+			}
+		case "effort":
+			for _, o := range option.Options {
+				if o.Value != "" {
+					levels = append(levels, o.Value)
+				}
+			}
+			defaultEffort = option.CurrentValue
+		}
+	}
+	if len(models) == 0 {
+		return nil, errors.New("Command Code returned no models")
+	}
+	for i := range models {
+		models[i].Reasoning = cliReasoning(levels, defaultEffort)
+	}
+	return models, nil
 }
 
 // resolveBin skips shell wrappers by preferring ~/.local/bin, where these

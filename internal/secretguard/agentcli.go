@@ -13,7 +13,7 @@ import (
 // command. Crush can only show and report helpers it starts itself: an Agy
 // turn ran `crush bg -- 'codex exec ...'` for a review, and it showed as a
 // plain background job instead of a sub-agent (owner, 2026-11-22).
-const AgentCLIReason = "Blocked by Crush, not by the user: start helpers with `crush spawn --cli <cli> [--model <model>] [--effort <level>] [--read-only] --name \"<title>\"` and the task on stdin, never by running an agent CLI (claude, codex, grok, opencode, agy, gemini) yourself, in the foreground or through crush bg. Only crush spawn shows the helper as a sub-agent and brings its result back to this chat."
+const AgentCLIReason = "Blocked by Crush, not by the user: start helpers with `crush spawn --cli <cli> [--model <model>] [--effort <level>] [--read-only] --name \"<title>\"` and the task on stdin, never by running an agent CLI (claude, codex, grok, opencode, agy, gemini, commandcode) yourself, in the foreground or through crush bg. Only crush spawn shows the helper as a sub-agent and brings its result back to this chat."
 
 // agentRuns are, per agent CLI, the words that make a command a model run
 // rather than housekeeping like `codex login` or `claude mcp list`. A CLI
@@ -25,6 +25,11 @@ var agentRuns = map[string][]string{
 	"grok":     {"-p", "--prompt"},
 	"agy":      {"-p", "--prompt"},
 	"gemini":   {"-p", "--prompt", "-i", "--prompt-interactive"},
+	// Command Code installs under several names.
+	"commandcode":  {"-p", "--print", "acp"},
+	"command-code": {"-p", "--print", "acp"},
+	"cmd":          {"-p", "--print", "acp"},
+	"cmdc":         {"-p", "--print", "acp"},
 }
 
 // agentShellWrappers run the command that follows them.

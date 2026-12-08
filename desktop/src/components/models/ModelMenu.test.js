@@ -372,7 +372,9 @@ describe("the model menu (ModelMenu.svelte)", () => {
 
   it("browses providers without saving and leaves the current model's effort alone", async () => {
     const own = { provider: "anthropic", model: "claude-a", reasoning_effort: "high" };
-    state.routes["GET config"] = { ...config(own), model_efforts: { "anthropic:claude-a": "low" } };
+    const base = config(own);
+    // The menu lists only providers set up with a key, so Second is in the config.
+    state.routes["GET config"] = { ...base, providers: { ...base.providers, second: { id: "second", name: "Second", models: [] } }, model_efforts: { "anthropic:claude-a": "low" } };
     state.routes["GET providers"] = [...PROVIDERS, { id: "second", name: "Second", models: [{ id: "other", name: "Other" }] }];
     const { sessions } = await import("../../lib/stores/sessions.svelte.js");
     sessions.currentId = "here";

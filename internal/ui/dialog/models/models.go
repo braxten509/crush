@@ -360,11 +360,12 @@ func (m *Models) setProviderItems() error {
 		currentModel, _, _, _ = m.com.ChatModel()
 	}
 	b := &modelGroupsBuilder{
-		t:            m.com.Styles,
-		modelType:    m.modelType,
-		currentModel: currentModel,
-		itemsMap:     make(map[string]*ModelItem),
-		groups:       []ModelGroup{},
+		t:               m.com.Styles,
+		modelType:       m.modelType,
+		currentModel:    currentModel,
+		itemsMap:        make(map[string]*ModelItem),
+		groups:          []ModelGroup{},
+		hiddenProviders: map[string]bool{},
 	}
 	addedProviders := m.addCustomProviderGroups(b, cfg, knownProviders)
 	m.addKnownProviderGroups(b, cfg, addedProviders)
@@ -402,6 +403,9 @@ type modelGroupsBuilder struct {
 	itemsMap       map[string]*ModelItem
 	selectedItemID string
 	groups         []ModelGroup
+	// hiddenProviders are left out for now (signed out, or no key); their
+	// recent picks are kept so they come back with the login or key.
+	hiddenProviders map[string]bool
 }
 
 // newGroup builds a group titled name with an item for each model of
@@ -450,6 +454,11 @@ func (m *Models) addCustomProviderGroups(b *modelGroupsBuilder, cfg *config.Conf
 			continue
 		}
 		if !testing.Testing() && isSignedOutCLI(cfg, p.Type) {
+			b.hiddenProviders[id] = true
+			continue
+		}
+		if m.hidesKeyless() && p.MissingKey(m.com.Workspace.Resolver()) {
+			b.hiddenProviders[id] = true
 			continue
 		}
 
@@ -484,6 +493,12 @@ func (m *Models) addKnownProviderGroups(b *modelGroupsBuilder, cfg *config.Confi
 
 		providerConfig, providerConfigured := cfg.Providers.Get(providerID)
 		if providerConfigured && providerConfig.Disable {
+			continue
+		}
+		// A catalog provider is only in the config once it has a
+		// credential; without one the picker leaves it out.
+		if m.hidesKeyless() && (!providerConfigured || providerConfig.MissingKey(m.com.Workspace.Resolver())) {
+			b.hiddenProviders[providerID] = true
 			continue
 		}
 
@@ -575,6 +590,9 @@ func (m *Models) addRecentGroup(b *modelGroupsBuilder, recentItems []config.Sele
 		key := modelKey(recent.Provider, recent.Model)
 		item, ok := b.itemsMap[key]
 		if !ok {
+			if b.hiddenProviders[recent.Provider] {
+				validRecentItems = append(validRecentItems, recent)
+			}
 			continue
 		}
 
@@ -602,6 +620,14 @@ func (m *Models) addRecentGroup(b *modelGroupsBuilder, recentItems []config.Sele
 	return nil
 }
 
+// hidesKeyless reports whether the picker leaves out API providers that
+// have no key (owner, 2026-12-08: keys are added in Settings → Accounts).
+// First-run setup still lists them all, since picking one is how the first
+// key gets asked for.
+func (m *Models) hidesKeyless() bool {
+	return !m.isOnboarding && !testing.Testing()
+}
+
 func isSignedOutCLI(cfg *config.Config, kind catwalk.Type) bool {
 	switch kind {
 	case config.TypeClaudeCode, config.TypeCodexCLI, config.TypeGrokCLI, config.TypeAGYCLI:
@@ -611,7 +637,7 @@ func isSignedOutCLI(cfg *config.Config, kind catwalk.Type) bool {
 		return !slices.ContainsFunc(cfg.Accounts(kind), func(a config.Account) bool {
 			return accounts.SignedIn(kind, a.ID)
 		})
-	case config.TypeOpenCodeCLI:
+	case config.TypeOpenCodeCLI, config.TypeCommandCodeCLI:
 		return !cliagent.SignedIn(kind)
 	default:
 		return false

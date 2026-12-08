@@ -148,7 +148,7 @@ func (f *fallbackChecks) fetch(ctx context.Context, a fallback.Account) error {
 	switch {
 	case a.Kind == "", a.Kind != config.TypeAGYCLI && config.HasAccounts(a.Kind) && !accounts.SignedIn(a.Kind, a.ID):
 		return errSignedOut
-	case (a.Kind == config.TypeOpenCodeCLI || a.Kind == config.TypeOpenCodeZenCLI) && !cliagent.SignedIn(a.Kind):
+	case (a.Kind == config.TypeOpenCodeCLI || a.Kind == config.TypeOpenCodeZenCLI || a.Kind == config.TypeCommandCodeCLI) && !cliagent.SignedIn(a.Kind):
 		return errSignedOut
 	default:
 		readOnce := func() error {

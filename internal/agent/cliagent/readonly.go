@@ -24,6 +24,7 @@ var readOnlyStateDirs = map[catwalk.Type][]string{
 	config.TypeOpenCodeCLI:    {".local/share/opencode", ".local/state/opencode", ".config/opencode"},
 	config.TypeOpenCodeZenCLI: {".local/share/opencode", ".local/state/opencode", ".config/opencode"},
 	config.TypeAGYCLI:         {".gemini"},
+	config.TypeCommandCodeCLI: {".commandcode"},
 }
 
 // startTurnProc starts the CLI for a turn: read-only when the model is,

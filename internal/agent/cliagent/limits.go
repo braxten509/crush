@@ -268,8 +268,8 @@ func limitCredential(ctx context.Context, k limitKey) (bool, error) {
 		return accounts.AGYLoginStatus(ctx, k.account)
 	case config.TypeClaudeCode, config.TypeCodexCLI, config.TypeGrokCLI:
 		return accounts.SignedIn(k.kind, k.account), nil
-	case config.TypeOpenCodeCLI:
-		return SignedIn(config.TypeOpenCodeCLI), nil
+	case config.TypeOpenCodeCLI, config.TypeCommandCodeCLI:
+		return SignedIn(k.kind), nil
 	default:
 		return true, nil
 	}
@@ -800,11 +800,12 @@ func refreshLimits(ctx context.Context, k limitKey, force bool) (bool, error) {
 }
 
 var limitFetchers = map[catwalk.Type]func(context.Context) ([]Limit, error){
-	config.TypeClaudeCode:  fetchClaudeLimits,
-	config.TypeCodexCLI:    fetchCodexLimits,
-	config.TypeAGYCLI:      fetchAGYLimits,
-	config.TypeGrokCLI:     fetchGrokLimits,
-	config.TypeOpenCodeCLI: fetchOpenCodeLimits,
+	config.TypeClaudeCode:     fetchClaudeLimits,
+	config.TypeCodexCLI:       fetchCodexLimits,
+	config.TypeAGYCLI:         fetchAGYLimits,
+	config.TypeGrokCLI:        fetchGrokLimits,
+	config.TypeOpenCodeCLI:    fetchOpenCodeLimits,
+	config.TypeCommandCodeCLI: fetchCommandCodeLimits,
 }
 
 // fetchGrokLimits asks `grok agent stdio` for the billing config behind

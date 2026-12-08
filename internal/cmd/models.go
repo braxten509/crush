@@ -50,7 +50,7 @@ crush models --json`,
 
 		term := strings.ToLower(strings.Join(args, " "))
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
-			return printModelsJSON(cmd.OutOrStdout(), cfg.Config(), term)
+			return printModelsJSON(cmd.OutOrStdout(), cfg.Config(), term, cfg.Resolver())
 		}
 
 		type providerEntry struct {
@@ -191,8 +191,10 @@ type modelInfo struct {
 
 // printModelsJSON lists the models of configured providers, which are the
 // ones `crush run --model` and `crush spawn` can use, with the reasoning
-// levels, fast mode, and signed-in accounts each accepts.
-func printModelsJSON(w io.Writer, cfg *config.Config, term string) error {
+// levels, fast mode, and signed-in accounts each accepts. Given a resolver,
+// it leaves out API providers with no key, as the model pickers do (the
+// Forecaster bug bench chooses its models from this list).
+func printModelsJSON(w io.Writer, cfg *config.Config, term string, resolver ...config.VariableResolver) error {
 	acctsByKind := make(map[catwalk.Type][]accountInfo)
 	accountsFor := func(kind catwalk.Type) []accountInfo {
 		if !config.HasAccounts(kind) {
@@ -210,7 +212,7 @@ func printModelsJSON(w io.Writer, cfg *config.Config, term string) error {
 	}
 	list := []modelInfo{}
 	for providerID, provider := range cfg.Providers.Seq2() {
-		if provider.Disable {
+		if provider.Disable || len(resolver) > 0 && provider.MissingKey(resolver[0]) {
 			continue
 		}
 		models := provider.AvailableModels()

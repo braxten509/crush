@@ -159,9 +159,11 @@ func LoadCommandCodeModels(body []byte, catalog []catwalk.Provider) ([]catwalk.M
 					DefaultEffortLevel: known.Reasoning.DefaultEffortLevel,
 				}
 			}
+		} else {
+			m.Reasoning = commandCodeFallbackReasoning(entry.ID, wireType)
 		}
-		if entry.Reasoning && !m.CanReason() {
-			m.Reasoning.Thinking = catwalk.ThinkingToggleable
+		if entry.Reasoning && (!m.CanReason() || len(m.Reasoning.EffortLevels) == 0) {
+			m.Reasoning = commandCodeFallbackReasoning(entry.ID, wireType)
 		}
 		models = append(models, m)
 	}
@@ -227,9 +229,51 @@ func commandCodeWireType(entry commandCodeModel) (catwalk.Type, bool) {
 	}
 }
 
+// commandCodeNativeProviders are the model makers whose catalog entries
+// carry authoritative effort levels and base prices.
+var commandCodeNativeProviders = map[string]bool{
+	"anthropic":  true,
+	"openai":     true,
+	"gemini":     true,
+	"xai":        true,
+	"deepseek":   true,
+	"zai":        true,
+	"minimax":    true,
+	"moonshotai": true,
+	"mistral":    true,
+}
+
+// commandCodeFallbackReasoning supplies effort levels for brand-new models
+// not yet in Crush's built-in catalog, since Command Code's /models list
+// omits reasoning metadata.
+func commandCodeFallbackReasoning(id string, wireType catwalk.Type) catwalk.Reasoning {
+	lower := strings.ToLower(id)
+	switch {
+	case wireType == catwalk.TypeMessages && strings.HasPrefix(lower, "claude-") && !strings.Contains(lower, "haiku-4-5"):
+		return catwalk.Reasoning{
+			Thinking:           catwalk.ThinkingToggleable,
+			EffortLevels:       catwalk.NewEffortLevels("low", "medium", "high", "xhigh", "max"),
+			DefaultEffortLevel: "high",
+		}
+	case wireType == catwalk.TypeResponses && (strings.HasPrefix(lower, "gpt-6") || strings.HasPrefix(lower, "gpt-5.6")):
+		return catwalk.Reasoning{
+			Thinking:           catwalk.ThinkingToggleable,
+			EffortLevels:       catwalk.NewEffortLevels("low", "medium", "high", "xhigh", "max"),
+			DefaultEffortLevel: "medium",
+		}
+	default:
+		return catwalk.Reasoning{
+			Thinking:           catwalk.ThinkingToggleable,
+			EffortLevels:       catwalk.NewEffortLevels("low", "medium", "high"),
+			DefaultEffortLevel: "medium",
+		}
+	}
+}
+
 // findKnownModel looks up a Command Code model ID in the built-in provider
 // catalog so models get accurate context windows, vision, reasoning controls
-// and base maker prices.
+// and base maker prices. Native maker entries and entries with effort levels
+// take priority over generic aggregator entries.
 func findKnownModel(id string, catalog []catwalk.Provider) (catwalk.Model, bool) {
 	bare := func(s string) string {
 		s = strings.ToLower(strings.TrimSpace(s))
@@ -241,21 +285,37 @@ func findKnownModel(id string, catalog []catwalk.Provider) (catwalk.Model, bool)
 	targetFull := strings.ToLower(strings.TrimSpace(id))
 	targetBare := bare(id)
 
-	var fallback *catwalk.Model
+	var best catwalk.Model
+	bestScore := -1
 	for _, provider := range catalog {
+		native := commandCodeNativeProviders[string(provider.ID)]
 		for i := range provider.Models {
 			m := provider.Models[i]
-			if strings.ToLower(m.ID) == targetFull {
-				return m, true
+			exact := strings.ToLower(m.ID) == targetFull
+			if !exact && bare(m.ID) != targetBare {
+				continue
 			}
-			if fallback == nil && bare(m.ID) == targetBare {
-				match := m
-				fallback = &match
+			score := 0
+			if len(m.Reasoning.EffortLevels) > 0 {
+				score += 8
+			}
+			if native {
+				score += 4
+			}
+			if exact {
+				score += 2
+			}
+			if m.Pricing.Input > 0 {
+				score++
+			}
+			if score > bestScore {
+				best = m
+				bestScore = score
 			}
 		}
 	}
-	if fallback != nil {
-		return *fallback, true
+	if bestScore >= 0 {
+		return best, true
 	}
 	return catwalk.Model{}, false
 }

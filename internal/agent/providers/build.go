@@ -191,7 +191,7 @@ func (b Builder) buildAnthropicProvider(baseURL, apiKey string, headers map[stri
 	return anthropic.New(opts...)
 }
 
-func (b Builder) buildOpenaiProvider(baseURL, apiKey string, headers map[string]string, token *oauth.Token, wireType catwalk.Type) (fantasy.Provider, error) {
+func (b Builder) buildOpenaiProvider(baseURL, apiKey string, headers map[string]string, token *oauth.Token, wireType catwalk.Type, sdkOptions ...openaisdk.RequestOption) (fantasy.Provider, error) {
 	opts := []openai.Option{
 		openai.WithAPIKey(apiKey),
 		openai.WithUseResponsesAPI(),
@@ -200,6 +200,9 @@ func (b Builder) buildOpenaiProvider(baseURL, apiKey string, headers map[string]
 		openai.WithResponsesAPIFunc(func(string) bool {
 			return wireType == catwalk.TypeResponses
 		}),
+	}
+	if len(sdkOptions) > 0 {
+		opts = append(opts, openai.WithSDKOptions(sdkOptions...))
 	}
 	var httpClient *http.Client
 	if b.Config.Config().Options.Debug {
@@ -570,6 +573,27 @@ func (b Builder) buildProvider(providerCfg config.ProviderConfig, model config.S
 // as their real model on their service tier.
 func (b Builder) buildOpenaiAPIProvider(baseURL, apiKey string, headers map[string]string, providerCfg config.ProviderConfig, model config.SelectedModel, wireType catwalk.Type) (fantasy.Provider, error) {
 	token := providerCfg.OAuthToken
+	if token == nil && config.IsCommandCodeProvider(providerCfg) && wireType == catwalk.TypeResponses {
+		// Set reasoning effort explicitly in the Responses body so Fantasy's
+		// model table does not drop it on newer models like GPT-6.2.
+		catwalkModel := catwalk.Model{ID: model.Model, Type: wireType}
+		for _, candidate := range providerCfg.Models {
+			if candidate.ID == model.Model {
+				catwalkModel = candidate
+				break
+			}
+		}
+		var sdkOptions []openaisdk.RequestOption
+		if responses, ok := Options(catwalkModel, model, providerCfg)[openai.Name].(*openai.ResponsesProviderOptions); ok {
+			if responses.ReasoningEffort != nil {
+				sdkOptions = append(sdkOptions, openaisdk.WithJSONSet("reasoning.effort", string(*responses.ReasoningEffort)))
+			}
+			if responses.ReasoningSummary != nil {
+				sdkOptions = append(sdkOptions, openaisdk.WithJSONSet("reasoning.summary", *responses.ReasoningSummary))
+			}
+		}
+		return b.buildOpenaiProvider(baseURL, apiKey, headers, nil, wireType, sdkOptions...)
+	}
 	if token == nil && config.IsCodexAPIModel(model.Model) {
 		return b.buildCodexAPIProvider(baseURL, apiKey, headers, providerCfg, model)
 	}

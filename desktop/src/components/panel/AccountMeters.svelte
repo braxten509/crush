@@ -75,8 +75,8 @@
   const NOTE = { checking: "checking…", "signed-out": "signed out", error: "can't read" };
 </script>
 
-{#snippet amount(part)}
-  <span class="part">
+{#snippet amount(part, span)}
+  <span class="part" data-usage-span={span}>
     {#if part}
       <span class="bar"><span class="fill {part.level}" style:width="{part.left}%"></span></span>
       <span class="pct {part.level}"><span class="room" aria-hidden="true">100%</span><span>{part.estimated ? "~" : ""}{part.left}%</span></span>
@@ -86,8 +86,8 @@
   </span>
 {/snippet}
 
-{#snippet totalCell(part)}
-  <div class="total-cell">
+{#snippet totalCell(part, span)}
+  <div class="total-cell" data-usage-span={span}>
     {#if part}
       <span class="bar"><span class="fill {part.level}" style:width="{part.left}%"></span></span>
       <span class="pct {part.level}"><span class="room" aria-hidden="true">100%</span><span>{part.estimated ? "~" : ""}{part.left}%</span></span>
@@ -112,13 +112,13 @@
           {#if NOTE[total.state]}
             <span class="total-note">{NOTE[total.state]}</span>
           {:else}
-            {#each spanIds as at (at)}{@render totalCell(total.parts[at])}{/each}
+            {#each spanIds as at (at)}{@render totalCell(total.parts[at], SPANS[at])}{/each}
           {/if}
         </div>
         {#each total.families as family (family.name)}
           <div class="total-row total-family" data-total-family={family.name}>
             <span class="total-name"><span class="text">{family.name}</span></span>
-            {#each spanIds as at (at)}{@render totalCell(family.parts[at])}{/each}
+            {#each spanIds as at (at)}{@render totalCell(family.parts[at], SPANS[at])}{/each}
           </div>
         {/each}
       </div>
@@ -154,13 +154,13 @@
               {#if NOTE[row.state]}
                 <span class="wide">{NOTE[row.state]}</span>
               {:else}
-                {#each spanIds as at (at)}{@render amount(row.parts[at])}{/each}
+                {#each spanIds as at (at)}{@render amount(row.parts[at], SPANS[at])}{/each}
               {/if}
             </div>
             {#each row.families as family (family.name)}
               <div class="row family" class:idle={row.state === "idle"} data-family={family.name}>
                 <span class="name"><span class="text">{family.name}</span></span>
-                {#each spanIds as at (at)}{@render amount(family.parts[at])}{/each}
+                {#each spanIds as at (at)}{@render amount(family.parts[at], SPANS[at])}{/each}
               </div>
             {/each}
           {/each}

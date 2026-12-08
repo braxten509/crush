@@ -13,7 +13,6 @@
 //   modelInfo({...})                                              the details overlay's model block
 //   goFixed, footerTokenCount, shortDuration, formatReasoningEffort
 import { CLI_KINDS, providerKind } from "./compaction.js";
-import { CLAUDE } from "./fallback/blocks.js";
 
 export const FOOTER = {
   model: "model",
@@ -121,7 +120,8 @@ function windowSpan(window) {
   return String(window.span ?? window.name ?? "");
 }
 
-const SPANS = new Set(["5h", "Weekly", "Monthly"]);
+export const USAGE_SPANS = ["5h", "Weekly", "Monthly"];
+const SPANS = new Set(USAGE_SPANS);
 
 // A window's name with its family, for telling two windows of one span
 // apart ("Weekly Fable", "Weekly Argon"); else its own name.
@@ -359,67 +359,114 @@ function goTime(value) {
   return Number.isFinite(ms) ? ms + Math.floor(Number((m[2] ?? "").padEnd(9, "0")) / 1e6) : null;
 }
 
-const CLAUDE_SESSION_MS = 5 * 60 * 60_000;
+const USAGE_SAMPLE_MS = 5 * 60 * 60_000;
 
-function accountWindow(reading, name) {
-  return reading?.windows?.find((window) => window.name === name && !window.model);
+export function reportedSpan(window) {
+  return USAGE_SPANS.find((span) => window.name === span || window.name?.startsWith(`${span} `));
 }
 
-// Measure the weekly percentage points consumed per session point on this
-// account. Keep the baseline when only one meter has moved: rounded readings
-// and partial updates can make the meters advance on different polls.
-export function measureClaudeUsage(reading, previous) {
-  const at = goTime(reading.read_at);
-  const session = accountWindow(reading, "5h");
-  const week = accountWindow(reading, "Weekly");
-  const sessionReset = goTime(session?.resets_at);
-  const weekReset = goTime(week?.resets_at);
-  if (reading.error || at === null || sessionReset === null || sessionReset <= at || weekReset === null || weekReset <= at ||
-      !Number.isFinite(session?.used) || !Number.isFinite(week?.used)) return previous;
+// Some older readings name the scope in the window alone ("Weekly Opus").
+export function usageScope(window) {
+  const span = reportedSpan(window);
+  return window.model || (span && window.name.slice(span.length).trim()) || "";
+}
 
-  const current = { sessionReset, weekReset, sessionUsed: session.used, weekUsed: week.used };
+function usagePairKey(shorter, longer) {
+  return JSON.stringify([shorter.name, longer.name, usageScope(shorter)]);
+}
+
+function measureUsagePair(shorter, longer, at, previous) {
+  const shortReset = goTime(shorter.resets_at);
+  const longReset = goTime(longer.resets_at);
+  if (shortReset === null || shortReset <= at || longReset === null || longReset <= at ||
+      !Number.isFinite(shorter.used) || !Number.isFinite(longer.used)) return undefined;
+
   const baseline = previous?.baseline;
-  const sameWeek = baseline?.weekReset === weekReset && current.weekUsed >= baseline.weekUsed;
-  const sample = sameWeek ? previous.sample : null;
-  if (!sameWeek || baseline.sessionReset !== sessionReset) return { baseline: current, sample };
-  if (current.sessionUsed < baseline.sessionUsed) return { baseline: current, sample: null };
+  const current = { shortReset, longReset, shortUsed: shorter.used, longUsed: longer.used };
+  const sameLongWindow = baseline?.longReset === longReset && current.longUsed >= baseline.longUsed;
+  const sample = sameLongWindow ? previous.sample : null;
+  if (!sameLongWindow || baseline.shortReset !== shortReset) return { baseline: current, sample };
+  if (current.shortUsed < baseline.shortUsed) return { baseline: current, sample: null };
 
-  const sessionChange = current.sessionUsed - baseline.sessionUsed;
-  const weekChange = current.weekUsed - baseline.weekUsed;
-  if (sessionChange <= 0 || weekChange <= 0) return previous;
-  // A reading capped at 100% can omit part of the usage since the baseline.
-  if (current.sessionUsed >= 100 || current.weekUsed >= 100) return { baseline: current, sample };
-  return { baseline: current, sample: { rate: weekChange / sessionChange, expires: at + CLAUDE_SESSION_MS } };
+  const shortChange = current.shortUsed - baseline.shortUsed;
+  const longChange = current.longUsed - baseline.longUsed;
+  // Rounded or partial readings can move the two meters on different polls.
+  if (shortChange <= 0 || longChange <= 0) return previous;
+  // At 100%, a provider may omit part of the usage since the baseline.
+  if (current.shortUsed >= 100 || current.longUsed >= 100) return { baseline: current, sample };
+  return { baseline: current, sample: { rate: longChange / shortChange, expires: at + USAGE_SAMPLE_MS } };
+}
+
+// Sample only windows of the same model scope. A broad limit could change
+// from work outside a narrower limit, so their deltas cannot be compared.
+export function measureUsage(reading, previous) {
+  if (reading.error) return previous;
+  const at = goTime(reading.read_at);
+  if (at === null) return previous;
+  const windows = reading.windows ?? [];
+  const measured = {};
+  for (const shorter of windows) {
+    const span = reportedSpan(shorter);
+    if (!span) continue;
+    for (const longer of windows) {
+      if (!isLonger(longer, span) || usageScope(shorter) !== usageScope(longer)) continue;
+      const key = usagePairKey(shorter, longer);
+      const pair = measureUsagePair(shorter, longer, at, previous?.[key]);
+      if (pair) measured[key] = pair;
+    }
+  }
+  return Object.keys(measured).length > 0 ? measured : undefined;
+}
+
+function isLonger(window, span) {
+  return USAGE_SPANS.indexOf(reportedSpan(window)) > USAGE_SPANS.indexOf(span);
 }
 
 function windowRemaining(window, now) {
   const reset = goTime(window.resets_at);
   return {
-    left: reset !== null && now > reset ? 100 : Math.max(0, 100 - (Number(window.used) || 0)),
+    left: reset !== null && now >= reset ? 100 : Math.max(0, 100 - (Number(window.used) || 0)),
     resetsIn: reset === null ? null : reset - now,
   };
 }
 
-// Returns an override only when the account-wide weekly budget binds.
-export function claudeSessionAllowance(reading, now) {
-  if (reading?.kind !== CLAUDE) return null;
-  const sessionWindow = accountWindow(reading, "5h");
-  const weekWindow = accountWindow(reading, "Weekly");
-  if (!sessionWindow || !weekWindow) return null;
-  const session = windowRemaining(sessionWindow, now);
-  const week = windowRemaining(weekWindow, now);
-  if (week.left === 0) {
-    if (session.left > 0) return { left: 0, resetsIn: week.resetsIn };
-    const resetsIn = session.resetsIn !== null && week.resetsIn !== null
-      ? Math.max(session.resetsIn, week.resetsIn)
-      : null;
-    return { left: 0, resetsIn };
-  }
+function coversScope(wider, narrower) {
+  const words = nameWords(narrower);
+  return nameWords(wider).every((word) => words.includes(word));
+}
 
-  const { baseline, sample } = reading.claudeUsage ?? {};
-  if (!sample || now >= sample.expires || goTime(weekWindow.resets_at) !== baseline.weekReset || !(week.resetsIn > 0)) return null;
-  const left = week.left / sample.rate;
-  return left < session.left ? { left, resetsIn: week.resetsIn, estimated: true } : null;
+// A longer window can block only its own scope or a scope it covers. When
+// rendering a chat, include its narrower limits on the shared meters too.
+export function usableUsage(window, reading, now, activeScopes = null) {
+  const raw = windowRemaining(window, now);
+  const span = reportedSpan(window);
+  if (!span) return raw;
+  let available = raw;
+  const scope = usageScope(window);
+  for (const longer of reading.windows ?? []) {
+    if (!isLonger(longer, span)) continue;
+    const longerScope = usageScope(longer);
+    const bothActive = activeScopes?.has(scope) && activeScopes.has(longerScope);
+    if (!bothActive && !coversScope(longerScope, scope)) continue;
+
+    const remaining = windowRemaining(longer, now);
+    if (remaining.left === 0) {
+      const resetsIn = available.left > 0 ? remaining.resetsIn : laterReset(available.resetsIn, remaining.resetsIn);
+      available = { left: 0, resetsIn };
+      continue;
+    }
+    if (longerScope !== scope || !(remaining.resetsIn > 0)) continue;
+    const pair = reading.measuredUsage?.[usagePairKey(window, longer)];
+    if (!pair?.sample || now >= pair.sample.expires || remaining.resetsIn !== pair.baseline.longReset - now) continue;
+    const left = remaining.left / pair.sample.rate;
+    if (left < available.left) available = { left, resetsIn: remaining.resetsIn, estimated: true };
+    else if (left === available.left) available = { ...available, resetsIn: laterReset(available.resetsIn, remaining.resetsIn) };
+  }
+  return available === raw ? raw : { ...available, rawLeft: raw.left };
+}
+
+function laterReset(first, second) {
+  return first === null || second === null ? null : Math.max(first, second);
 }
 
 // The windows of a kind's reading (limits.byKind[kind], CLILimits) that
@@ -454,8 +501,9 @@ export function nameWords(name) {
 // (owner, 2026-11-12, later the same day: all of an account's limits for
 // the model, not only the closest family's). The engine's own usageModel
 // (the terminal, the phone) still takes the closest family only.
-function usageModels(windows, model) {
-  const has = (name) => Boolean(name) && windows.some((w) => w.model === name);
+function usageModels(windows, model, includeNarrower = true) {
+  const scopes = [...new Set(windows.map(usageScope))];
+  const has = (name) => Boolean(name) && scopes.includes(name);
   const names = new Set();
   // The model's own entry, then every family that covers it as well: an
   // entry named exactly after the model does not hide a wider limit.
@@ -472,10 +520,11 @@ function usageModels(windows, model) {
     }
   }
   const words = nameWords(model);
-  for (const w of windows) {
-    const family = nameWords(w.model);
-    if (family.length > 0 && family.every((word) => words.includes(word))) names.add(w.model);
+  for (const scope of scopes) {
+    const family = nameWords(scope);
+    if (family.length > 0 && family.every((word) => words.includes(word))) names.add(scope);
   }
+  if (!includeNarrower) return [...names];
   // A brand's limit that applies (the account-wide one, or one named by a
   // single word: "Gemini") brings every narrower limit under that brand,
   // used or not (owner, 2026-11-15): every Claude chat shows Fable's beside
@@ -483,10 +532,10 @@ function usageModels(windows, model) {
   // model's own entry ("gemini-3.5-flash") is no brand: its siblings
   // ("gemini-3.5-flash-lite") stay off its chats.
   const wide = [...names].map(nameWords).filter((outer) => outer.length === 1);
-  if (windows.some((w) => !w.model)) wide.push([]);
-  for (const w of windows) {
-    const family = nameWords(w.model);
-    if (family.length > 0 && wide.some((outer) => outer.length < family.length && outer.every((word) => family.includes(word)))) names.add(w.model);
+  if (scopes.includes("")) wide.push([]);
+  for (const scope of scopes) {
+    const family = nameWords(scope);
+    if (family.length > 0 && wide.some((outer) => outer.length < family.length && outer.every((word) => family.includes(word)))) names.add(scope);
   }
   return [...names];
 }
@@ -498,7 +547,7 @@ function usageModels(windows, model) {
 export function usageWindows(windows, model) {
   const list = windows ?? [];
   const named = usageModels(list, model);
-  return list.filter((w) => !w.model || named.includes(w.model));
+  return list.filter((w) => !usageScope(w) || named.includes(usageScope(w)));
 }
 
 // The windows as the meters read them: {name, left, resetsIn}, the widest
@@ -512,12 +561,12 @@ export function limitWindows(reading, model, now = Date.now()) {
   if (!reading) return [];
   if (goTime(reading.read_at) === null) return null;
   const windows = usageWindows(reading.windows ?? [], model);
-  const allowance = claudeSessionAllowance(reading, now);
-  const words = new Map(windows.map((w) => [w.model ?? "", nameWords(w.model)]));
+  const activeScopes = new Set(["", ...usageModels(windows, model, false)]);
+  const words = new Map(windows.map((w) => [usageScope(w), nameWords(usageScope(w))]));
   const covers = (wide, family) => words.get(wide).length < words.get(family).length && words.get(wide).every((word) => words.get(family).includes(word));
   // Two families that both apply and neither covers the other (rare) keep
   // their whole names, so their windows of one span can be told apart.
-  const beside = (family) => windows.some((w) => (w.model ?? "") !== family && w.model && !covers(w.model, family) && !covers(family, w.model));
+  const beside = (family) => [...words.keys()].some((scope) => scope && scope !== family && !covers(scope, family) && !covers(family, scope));
   const shortName = (family) => {
     const wide = [...words.keys()].filter((w) => covers(w, family));
     if (wide.length === 0) return beside(family) ? String(family) : "";
@@ -526,14 +575,14 @@ export function limitWindows(reading, model, now = Date.now()) {
     return kept.length > 0 ? kept.join(" ") : String(family);
   };
   return windows
-    .map((w, at) => ({ w, at, width: words.get(w.model ?? "").length }))
+    .map((w, at) => ({ w, at, width: words.get(usageScope(w)).length }))
     .sort((a, b) => a.width - b.width || a.at - b.at)
     .map(({ w }) => {
-      const remaining = windowRemaining(w, now);
       const name = String(w.name ?? "");
-      const family = w.model ? shortName(w.model) : "";
-      const span = w.model && name.endsWith(` ${w.model}`) ? name.slice(0, -String(w.model).length - 1) : name;
-      const part = allowance && name === "5h" && !w.model ? { ...allowance, rawLeft: remaining.left } : remaining;
+      const scope = usageScope(w);
+      const family = scope ? shortName(scope) || (w.model ? "" : scope) : "";
+      const span = reportedSpan(w) ?? name;
+      const part = usableUsage(w, reading, now, activeScopes);
       return { name, ...part, ...(family ? { family } : {}), ...(span !== name ? { span } : {}) };
     });
 }

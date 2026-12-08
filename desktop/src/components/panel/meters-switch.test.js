@@ -193,8 +193,9 @@ describe("the meters follow the shown chat's model after a change", () => {
     }
   });
 
-  it("caps each Claude account's five-hour allowance at what its week can still cover", async () => {
-    await showChat("claude-code", "claude-2");
+  it.each(["claude-code", "codex-cli"])("caps each %s account's five-hour allowance at what its week can still cover", async (kind) => {
+    const limited = "second";
+    await showChat(kind, limited);
     const svelte = await import("svelte");
     const { accountMeters } = await import("../../lib/stores/accountmeters.svelte.js");
     const { fallback } = await import("../../lib/fallback/store.svelte.js");
@@ -206,30 +207,32 @@ describe("the meters follow the shown chat's model after a change", () => {
       accountMeters.on = true;
       accountMeters.totalsOn = true;
       fallback.loaded = true;
-      fallback.accounts = ["", "claude-2"].map((id) => ({ id, kind: "claude-code", signed_in: true }));
+      fallback.accounts = ["", limited].map((id) => ({ id, kind, signed_in: true }));
       const updateUsage = (account, readAt, sessionUsed, weekUsed) => limits.applyLimits({
-        kind: "claude-code", account, state: "ready", read_at: readAt,
+        kind, account, state: "ready", read_at: readAt,
         windows: [
           { name: "5h", used: sessionUsed, resets_at: account ? "2026-12-06T10:00:20Z" : "2026-12-06T12:00:00Z" },
           { name: "Weekly", used: weekUsed, resets_at: "2026-12-06T10:00:50Z" },
+          ...(kind === "claude-code" ? [{ name: "Weekly Sonnet", used: 100 }] : []),
         ],
       });
       updateUsage("", "2026-12-06T09:50:00Z", 20, 40);
-      updateUsage("claude-2", "2026-12-06T09:50:00Z", 46, 94);
-      updateUsage("claude-2", "2026-12-06T09:55:00Z", 66, 98);
+      updateUsage(limited, "2026-12-06T09:50:00Z", 46, 94);
+      updateUsage(limited, "2026-12-06T09:55:00Z", 66, 98);
 
       mounted = svelte.mount(AccountMeters, { target: document.body });
       svelte.flushSync();
-      const row = () => document.querySelector('[data-account="claude-2"]')?.textContent;
-      const total = () => document.querySelector('[data-provider-total="claude-code"]')?.textContent;
+      const fiveHour = '[data-usage-span="5h"]';
+      const row = () => document.querySelector(`[data-kind="${kind}"] [data-account="${limited}"] ${fiveHour}`)?.textContent;
+      const total = () => document.querySelector(`[data-provider-total="${kind}"] ${fiveHour}`)?.textContent;
       const top = () => panel.meterNow().meters.find((meter) => meter.id === "limit_5h");
       expect(row()).toContain("~10%");
       expect(total()).toContain("~45%");
       expect(top()?.left).toBe(10);
 
-      updateUsage("claude-2", "2026-12-06T09:59:00Z", 66, 100);
+      updateUsage(limited, "2026-12-06T09:59:00Z", 66, 100);
       svelte.flushSync();
-      expect(row()).not.toContain("34%");
+      expect(row()).toMatch(/\b0%/);
       expect(total()).toContain("40%");
       expect(top()?.left).toBe(0);
       accountMeters.hideTopLimits = true;
@@ -247,6 +250,60 @@ describe("the meters follow the shown chat's model after a change", () => {
       if (mounted) svelte.unmount(mounted);
       vi.useRealTimers();
     }
+  });
+
+  it("caps the five-hour allowance for Antigravity models sharing the exhausted budget", async () => {
+    const kind = "agy-cli";
+    const now = Date.parse("2026-12-06T10:00:00Z");
+    await showChat(kind);
+    const { sessions } = await import("../../lib/stores/sessions.svelte.js");
+    const { accountGroups, providerTotals } = await import("../../lib/stores/accountmeters.svelte.js");
+    limits.applyLimits({
+      kind, state: "ready", read_at: "2026-12-06T09:55:00Z",
+      windows: [
+        { name: "5h", used: 66, model: "Gemini" },
+        { name: "Weekly", used: 40, model: "Gemini" },
+        { name: "Weekly", used: 100, model: "Gemini 4 Argon" },
+        { name: "5h", used: 20, model: "Claude Opus" },
+        { name: "Weekly", used: 100, model: "Claude Opus" },
+      ],
+    });
+    const inputs = { byKind: limits.limits.byKind, now };
+    const [agy] = accountGroups(inputs);
+    const [total] = providerTotals(inputs);
+    expect(agy.rows[0].parts[0].left).toBe(34);
+    expect(agy.rows[0].families.find(({ name }) => name === "Claude")?.parts[0]?.left).toBe(0);
+    expect(total.parts[0].left).toBe(34);
+
+    const select = (model) => { sessions.byId.c = { ...chat(kind), model: { provider: kind, model } }; };
+    select("gemini-4-argon-high");
+    expect(fiveHourLeft(panel.meterNow(now).meters)).toBe(0);
+    select("gemini-4-hydrogen-high");
+    expect(fiveHourLeft(panel.meterNow(now).meters)).toBe(34);
+  });
+
+  it("caps shorter OpenCode Go allowances when either longer budget runs out", async () => {
+    const kind = "opencode-cli";
+    await showChat(kind);
+    const weekReset = "2026-12-06T11:00:00Z";
+    const monthReset = "2026-12-06T11:59:00Z";
+    const updateUsage = (readAt, weekUsed, weeklyReset, monthUsed) => limits.applyLimits({
+      kind, state: "ready", read_at: readAt,
+      windows: [
+        { name: "5h", used: 40, resets_at: "2026-12-06T12:00:00Z" },
+        { name: "Weekly", used: weekUsed, resets_at: weeklyReset },
+        { name: "Monthly", used: monthUsed, resets_at: monthReset },
+      ],
+    });
+    const remaining = (time) => Object.fromEntries(panel.meterNow(Date.parse(time)).meters
+      .filter(({ id }) => id.startsWith("limit_")).map(({ id, left }) => [id, left]));
+    updateUsage("2026-12-06T09:55:00Z", 100, weekReset, 10);
+    expect(remaining("2026-12-06T10:00:00Z")).toEqual({ limit_5h: 0, limit_weekly: 0, "limit_weekly:Monthly": 90 });
+    expect(remaining(weekReset)).toEqual({ limit_5h: 60, limit_weekly: 100, "limit_weekly:Monthly": 90 });
+
+    updateUsage("2026-12-06T11:55:00Z", 30, "2026-12-13T11:00:00Z", 100);
+    expect(remaining("2026-12-06T11:56:00Z")).toEqual({ limit_5h: 0, limit_weekly: 0, "limit_weekly:Monthly": 0 });
+    expect(remaining(monthReset)).toEqual({ limit_5h: 60, limit_weekly: 70, "limit_weekly:Monthly": 100 });
   });
 
   it("shows combined top-right totals with (TOTAL) and 'more in' independently of the Totals box", async () => {

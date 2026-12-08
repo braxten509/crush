@@ -18,8 +18,8 @@ import { cliState, loadCLIState } from "../accounts/state.svelte.js";
 import { api } from "../engine/api.js";
 import { AGY, CLAUDE, CODEX } from "../fallback/blocks.js";
 import { fallback, loadFallback, normalizeStopRule, stopRuleKey } from "../fallback/store.svelte.js";
-import { claudeSessionAllowance, limitWindows, meterLevel, nameWords, usageWindows } from "../footer.js";
-import { leftPercent, limits, limitsKey, readTime } from "./limits.svelte.js";
+import { USAGE_SPANS, limitWindows, meterLevel, nameWords, reportedSpan, usableUsage, usageScope, usageWindows } from "../footer.js";
+import { limits, limitsKey, readTime } from "./limits.svelte.js";
 
 const KEY = "crush-desktop.account-meters";
 const TOTALS_KEY = "crush-desktop.provider-totals";
@@ -75,7 +75,6 @@ const TOOL_NAMES = {
 // The columns every tool shares (owner, 2026-10-25), and the window each
 // reads. A window of any other length is not shown.
 export const SPANS = ["5h", "Week", "Month"];
-const SPAN_WINDOWS = ["5h", "Weekly", "Monthly"];
 
 export function setAccountMeters(on) {
   accountMeters.on = Boolean(on);
@@ -176,9 +175,10 @@ function otherGroups(kind, reading) {
 // for Gemini 4 Argon).
 function splitWindows(kind, reading) {
   const windows = windowsOf(kind, reading);
-  const words = new Map(windows.map((w) => [w.model ?? "", nameWords(w.model)]));
+  const words = new Map(windows.map((w) => [usageScope(w), nameWords(usageScope(w))]));
+  const namedOnly = new Set(windows.filter((w) => !w.model).map(usageScope));
   const covers = (wide, family) => words.get(wide).length < words.get(family).length && words.get(wide).every((word) => words.get(family).includes(word));
-  const apart = [...words.keys()].filter((family) => [...words.keys()].some((wide) => covers(wide, family)));
+  const apart = [...words.keys()].filter((family) => family && (namedOnly.has(family) || [...words.keys()].some((wide) => covers(wide, family))));
   // A line's name is what tells the family from the row it sits under
   // (owner, 2026-11-12: "Argon", not "Gemini 4 Argon"): its name without the
   // wider family's words and without bare version numbers.
@@ -188,9 +188,9 @@ function splitWindows(kind, reading) {
     return kept.length > 0 ? kept.join(" ") : family;
   };
   return {
-    own: windows.filter((w) => !apart.includes(w.model ?? "")),
+    own: windows.filter((w) => !apart.includes(usageScope(w))),
     families: [
-      ...apart.map((family) => ({ name: name(family), windows: windows.filter((w) => (w.model ?? "") === family) })),
+      ...apart.map((family) => ({ name: name(family), windows: windows.filter((w) => usageScope(w) === family) })),
       ...otherGroups(kind, reading),
     ],
   };
@@ -199,13 +199,25 @@ function splitWindows(kind, reading) {
 // One span's part left: the window for the whole account, else the lowest
 // of the per-model ones. A family's own window carries the family's name
 // after the span's ("Weekly Fable").
-function partOf(windows, name, now) {
-  const named = windows.filter((w) => w.name === name || String(w.name).startsWith(`${name} `));
-  const whole = named.filter((w) => !w.model);
+function partOf(windows, name, reading, now) {
+  const named = windows.filter((w) => reportedSpan(w) === name);
+  const whole = named.filter((w) => !usageScope(w));
   const pick = whole.length > 0 ? whole : named;
   if (pick.length === 0) return null;
-  const left = Math.round(Math.min(...pick.map((w) => leftPercent(w, now))));
-  return { left, level: meterLevel(left) };
+  const measured = pick.map((window) => usableUsage(window, reading, now));
+  const raw = Math.min(...measured.map((part) => part.rawLeft ?? part.left));
+  const left = Math.min(...measured.map((part) => part.left));
+  const estimated = measured.every((part) => part.left !== left || part.estimated);
+  return { left: Math.round(raw), allowance: left < raw ? { left, estimated } : null };
+}
+
+function rowParts(windows, reading, now) {
+  return USAGE_SPANS.map((name) => {
+    const part = partOf(windows, name, reading, now);
+    if (!part) return null;
+    const left = Math.round(part.allowance?.left ?? part.left);
+    return { left, level: meterLevel(left), ...(part.allowance?.estimated ? { estimated: true } : {}) };
+  });
 }
 
 // The panel's groups: [{kind, rows: [{id, name, accountName, email, inUse, state,
@@ -228,12 +240,6 @@ export function accountGroups({ accounts = [], byKind = {}, inUse = { kind: "", 
         const reading = byKind[limitsKey(kind, a.id)] ?? null;
         const read = Boolean(readTime(reading?.read_at));
         const split = splitWindows(kind, reading);
-        const allowance = read ? claudeSessionAllowance(reading, now) : null;
-        const parts = SPAN_WINDOWS.map((name) => (read ? partOf(split.own, name, now) : null));
-        if (allowance) {
-          const left = Math.round(allowance.left);
-          parts[0] = { left, level: meterLevel(left), estimated: allowance.estimated };
-        }
         let state = "ready";
         if (!a.signed_in) state = "signed-out";
         else if (!read) state = reading?.state === "error" ? "error" : "checking";
@@ -245,8 +251,8 @@ export function accountGroups({ accounts = [], byKind = {}, inUse = { kind: "", 
           email: a.email || ([a.name, a.label].find((n) => String(n ?? "").includes("@")) ?? ""),
           inUse: inUse.kind === kind && (inUse.account ?? "") === a.id,
           state,
-          parts,
-          families: !read || !a.signed_in ? [] : split.families.map((f) => ({ name: f.name, parts: SPAN_WINDOWS.map((name) => partOf(f.windows, name, now)) })),
+          parts: read ? rowParts(split.own, reading, now) : USAGE_SPANS.map(() => null),
+          families: read && a.signed_in ? split.families.map((f) => ({ name: f.name, parts: rowParts(f.windows, reading, now) })) : [],
         };
       }),
     };
@@ -354,12 +360,14 @@ export function providerTotals({ accounts = [], byKind = {}, inUse = { kind: "",
         continue;
       }
       const rule = stopRules?.[stopRuleKey(kind, a.id)] ?? a.stop_rule ?? null;
+      const split = splitWindows(kind, reading);
+      const measure = (windows) => Object.fromEntries(USAGE_SPANS.map((span) => [span, partOf(windows, span, reading, now)]));
       readAccounts.push({
         id: a.id,
         idle: Boolean(reading.error),
         rule,
-        split: splitWindows(kind, reading),
-        allowance: claudeSessionAllowance(reading, now),
+        own: { windows: split.own, parts: measure(split.own) },
+        families: split.families.map((family) => ({ ...family, parts: measure(family.windows) })),
       });
     }
     if (readAccounts.length === 0) {
@@ -368,48 +376,45 @@ export function providerTotals({ accounts = [], byKind = {}, inUse = { kind: "",
         name: tool,
         inUse: inUse.kind === kind,
         state: hasChecking ? "checking" : hasError ? "error" : "checking",
-        parts: SPAN_WINDOWS.map(() => null),
+        parts: USAGE_SPANS.map(() => null),
         families: [],
       };
     }
-    const ownEntries = SPAN_WINDOWS.map((spanName) => {
+    const ownEntries = USAGE_SPANS.map((spanName) => {
       const list = [];
       for (const acct of readAccounts) {
-        const partsBySpan = Object.fromEntries(SPAN_WINDOWS.map((s) => [s, partOf(acct.split.own, s, now)]));
-        const part = partsBySpan[spanName];
+        const part = acct.own.parts[spanName];
         if (!part) continue;
-        const fallbackRes = accountReserve({ fallbackOrder, providers, kind, accountId: acct.id, windows: acct.split.own, subFamily: false });
-        const stopRes = stopRuleReserve({ rule: acct.rule, spanName, partsBySpan });
-        const allowance = spanName === "5h" ? acct.allowance : null;
-        list.push({ left: part.left, reserve: Math.max(fallbackRes, stopRes), allowance });
+        const fallbackRes = accountReserve({ fallbackOrder, providers, kind, accountId: acct.id, windows: acct.own.windows, subFamily: false });
+        const stopRes = stopRuleReserve({ rule: acct.rule, spanName, partsBySpan: acct.own.parts });
+        list.push({ ...part, reserve: Math.max(fallbackRes, stopRes) });
       }
       return combineParts(list);
     });
     const familyOrder = [];
     const familyByKey = new Map();
     for (const acct of readAccounts) {
-      for (const fam of acct.split.families) {
+      for (const fam of acct.families) {
         const key = fam.name.toLowerCase();
         if (!familyByKey.has(key)) {
           familyByKey.set(key, { name: fam.name, items: [] });
           familyOrder.push(key);
         }
-        familyByKey.get(key).items.push({ accountId: acct.id, rule: acct.rule, windows: fam.windows });
+        familyByKey.get(key).items.push({ accountId: acct.id, rule: acct.rule, windows: fam.windows, parts: fam.parts });
       }
     }
     const families = familyOrder.map((key) => {
       const entry = familyByKey.get(key);
       return {
         name: entry.name,
-        parts: SPAN_WINDOWS.map((spanName) => {
+        parts: USAGE_SPANS.map((spanName) => {
           const list = [];
           for (const item of entry.items) {
-            const partsBySpan = Object.fromEntries(SPAN_WINDOWS.map((s) => [s, partOf(item.windows, s, now)]));
-            const part = partsBySpan[spanName];
+            const part = item.parts[spanName];
             if (!part) continue;
             const fallbackRes = accountReserve({ fallbackOrder, providers, kind, accountId: item.accountId, windows: item.windows, subFamily: true });
-            const stopRes = stopRuleReserve({ rule: item.rule, spanName, partsBySpan });
-            list.push({ left: part.left, reserve: Math.max(fallbackRes, stopRes) });
+            const stopRes = stopRuleReserve({ rule: item.rule, spanName, partsBySpan: item.parts });
+            list.push({ ...part, reserve: Math.max(fallbackRes, stopRes) });
           }
           return combineParts(list);
         }),
@@ -495,21 +500,21 @@ export function modelTotalWindows({
         byGroup.set(famKey, spanMap);
       }
       const prev = spanMap.get(span);
-      if (!prev || w.left < prev.left) {
-        spanMap.set(span, w);
-      }
+      const rawLeft = Math.min(prev?.rawLeft ?? Infinity, w.rawLeft ?? w.left);
+      const limit = !prev || w.left < prev.limit.left ? w : prev.limit;
+      spanMap.set(span, { limit, rawLeft });
     }
 
     for (const [famKey, spanMap] of byGroup) {
       const partsBySpan = Object.fromEntries(
-        SPAN_WINDOWS.map((s) => {
+        USAGE_SPANS.map((s) => {
           const p = spanMap.get(s);
-          return [s, p ? { left: Math.round(p.rawLeft ?? p.left) } : null];
+          return [s, p ? { left: Math.round(p.rawLeft) } : null];
         }),
       );
       const isSubFamily = Boolean(famKey);
       const groupRaw = isSubFamily
-        ? acct.rawWindows.filter((rw) => rw.model && rw.model.toLowerCase().includes(famKey))
+        ? acct.rawWindows.filter((rw) => usageScope(rw).toLowerCase().includes(famKey))
         : acct.rawWindows;
       const fallbackRes = accountReserve({
         fallbackOrder,
@@ -519,17 +524,17 @@ export function modelTotalWindows({
         windows: groupRaw.length > 0 ? groupRaw : acct.rawWindows,
         subFamily: isSubFamily,
       });
-      for (const [span, item] of spanMap) {
+      for (const [span, { limit, rawLeft }] of spanMap) {
         const key = `${famKey}\0${span}`;
         const bucket = buckets.get(key);
         const stopRes = stopRuleReserve({ rule: acct.rule, spanName: span, partsBySpan });
         const reserve = Math.max(fallbackRes, stopRes);
-        const allowance = item.rawLeft === undefined ? null : item;
-        bucket.entries.push({ left: Math.round(item.rawLeft ?? item.left), reserve, allowance });
+        const allowance = limit.left < rawLeft ? limit : null;
+        bucket.entries.push({ left: Math.round(rawLeft), reserve, allowance });
         // Soonest future refill among accounts that can add usable quota (not
         // already at 100% left and not 100%-reserved).
-        if (reserve < 100 && item.left < 100 && item.resetsIn != null && item.resetsIn > 0) {
-          bucket.soonestReset = bucket.soonestReset === null ? item.resetsIn : Math.min(bucket.soonestReset, item.resetsIn);
+        if (reserve < 100 && limit.left < 100 && limit.resetsIn != null && limit.resetsIn > 0) {
+          bucket.soonestReset = bucket.soonestReset === null ? limit.resetsIn : Math.min(bucket.soonestReset, limit.resetsIn);
         }
       }
     }

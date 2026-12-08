@@ -214,7 +214,17 @@ func (b *Backend) AddAccount(workspaceID, kind string) (proto.AccountLogin, erro
 		return proto.AccountLogin{}, err
 	}
 	list = append(list, a)
-	if err := ws.Cfg.SetConfigField(config.ScopeGlobal, "options.accounts", list); err != nil {
+	fields := map[string]any{"options.accounts": list}
+	// A saved order names every account of its tool: the new one goes last
+	// in it (owner, 2026-12-07: added AGY accounts were missing from it).
+	// It starts from the order shown, so accounts the saved order missed
+	// keep their place ahead of it.
+	if cfg.Options != nil && len(cfg.Options.AccountOrder[kind]) > 0 {
+		order := maps.Clone(cfg.Options.AccountOrder)
+		order[kind] = append(accounts.OrderedIDs(cfg, k), a.ID)
+		fields["options.account_order"] = order
+	}
+	if err := ws.Cfg.SetConfigFields(config.ScopeGlobal, fields); err != nil {
 		_ = accounts.Remove(a.ID)
 		return proto.AccountLogin{}, err
 	}
@@ -364,6 +374,11 @@ func (b *Backend) RemoveAccount(workspaceID, id string) (proto.FallbackSettings,
 			delete(rules, key)
 			fields["options.account_stop_rules"] = rules
 		}
+	}
+	if ids := cfg.Options.AccountOrder[string(a.Kind)]; slices.Contains(ids, id) {
+		order := maps.Clone(cfg.Options.AccountOrder)
+		order[string(a.Kind)] = slices.DeleteFunc(slices.Clone(ids), func(s string) bool { return s == id })
+		fields["options.account_order"] = order
 	}
 	if cfg.Options.Fallback != nil {
 		order := *cfg.Options.Fallback

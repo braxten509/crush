@@ -666,7 +666,7 @@ func refreshUsageDuringTurn(ctx context.Context, k limitKey) {
 func ReadAccountLimitsNow(ctx context.Context, kind catwalk.Type, account string) error {
 	k := limitKey{kind, account}
 	started := time.Now()
-	liveCtx := freshLimits(ctx)
+	liveCtx := sharedFreshLimits(ctx)
 	waited := false
 	for {
 		if waited {

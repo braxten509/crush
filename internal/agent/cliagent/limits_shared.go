@@ -65,12 +65,33 @@ var sharedLimitsDir = func() string {
 	return filepath.Join(state, "crush", "limits")
 }
 
-// freshLimitsKey marks a read that must ask the tool itself: a turn's own
-// usage, or the numbers after a refill, are newer than any shared reading.
+// freshLimitsKey marks a read that must be newer than the moment it was
+// asked for: a turn's own usage, the numbers after a refill, or a fallback
+// check. Only a reading any engine took after that moment answers it, so
+// engines asking about one sign-in at once share one ask of the tool
+// (owner, 2026-12-07: three runs checking six AGY accounts at once ran
+// eighteen usage reports together, every one too slow, and none moved on).
+// A turn's own usage and the numbers after a refill need a reading the tool
+// began after they were asked for (strict); a fallback check takes any
+// reading that ended after it asked, one already on its way included.
 type freshLimitsKey struct{}
 
+type freshSince struct {
+	at     time.Time
+	strict bool
+}
+
 func freshLimits(ctx context.Context) context.Context {
-	return context.WithValue(ctx, freshLimitsKey{}, true)
+	return context.WithValue(ctx, freshLimitsKey{}, freshSince{at: time.Now(), strict: true})
+}
+
+// sharedFreshLimits is freshLimits for a fallback check, unless ctx is
+// already a stricter fresh read.
+func sharedFreshLimits(ctx context.Context) context.Context {
+	if _, fresh := ctx.Value(freshLimitsKey{}).(freshSince); fresh {
+		return ctx
+	}
+	return context.WithValue(ctx, freshLimitsKey{}, freshSince{at: time.Now()})
 }
 
 // sharedLimits is one account's reading, or its refusal, as an engine
@@ -90,6 +111,8 @@ type sharedLimits struct {
 	// Until is set on a "too many asks" refusal: no engine asks again
 	// before it.
 	Until time.Time `json:"until,omitzero"`
+	// AskedAt is when the tool was asked for this reading.
+	AskedAt time.Time `json:"asked_at,omitzero"`
 }
 
 func (r sharedLimits) hasReading() bool {
@@ -130,6 +153,20 @@ func loadSharedLimits(path string) (sharedLimits, bool) {
 func heldRefusal(path string) (sharedLimits, bool) {
 	r, ok := loadSharedLimits(path)
 	return r, ok && r.Err != "" && time.Now().Before(r.Until)
+}
+
+// readSharedLimitsSince is any engine's reading or refusal in path that
+// ended at or after since.at (strict: that the tool was asked for then).
+func readSharedLimitsSince(path string, since freshSince) (sharedLimits, bool) {
+	r, ok := loadSharedLimits(path)
+	at := r.ReadAt
+	if since.strict {
+		at = r.AskedAt
+	}
+	if !ok || at.Before(since.at) {
+		return r, false
+	}
+	return r, r.hasReading() || r.Err != ""
 }
 
 // readSharedLimits is another engine's reading in path, when it is fresh
@@ -523,15 +560,20 @@ func readLimits(ctx context.Context, k limitKey, fetch func(context.Context) ([]
 	if r, held := heldRefusal(path); held {
 		return r, sharedLimitsError(r.Err)
 	}
-	if path != "" && ctx.Value(freshLimitsKey{}) == nil {
-		limitStore.Lock()
-		newest := limitStore.readAt[k]
-		if limitStore.seeded[k] {
-			// Only remembered: any engine's fresh reading is newer news.
-			newest = time.Time{}
+	if path != "" {
+		taken := func() (sharedLimits, bool) {
+			if since, fresh := ctx.Value(freshLimitsKey{}).(freshSince); fresh {
+				return readSharedLimitsSince(path, since)
+			}
+			limitStore.Lock()
+			newest := limitStore.readAt[k]
+			if limitStore.seeded[k] {
+				// Only remembered: any engine's fresh reading is newer news.
+				newest = time.Time{}
+			}
+			limitStore.Unlock()
+			return readSharedLimits(path, newest)
 		}
-		limitStore.Unlock()
-		taken := func() (sharedLimits, bool) { return readSharedLimits(path, newest) }
 		r, ok := taken()
 		if !ok {
 			// The wait is bounded: an engine stuck in its read must not
@@ -544,6 +586,10 @@ func readLimits(ctx context.Context, k limitKey, fetch func(context.Context) ([]
 				defer unlock()
 			}
 			r, ok = taken()
+			if !ok && ctx.Err() != nil {
+				// The wait used up the read's time: no ask is left in it.
+				return sharedLimits{}, ctx.Err()
+			}
 		}
 		if ok {
 			if r.Err != "" {
@@ -553,7 +599,7 @@ func readLimits(ctx context.Context, k limitKey, fetch func(context.Context) ([]
 		}
 	}
 	waitSignInGap(ctx, k)
-	reading := sharedLimits{Refills: -1}
+	reading := sharedLimits{Refills: -1, AskedAt: time.Now()}
 	limits, err := fetch(context.WithValue(ctx, limitReadingKey{}, &reading))
 	reading.Limits, reading.ReadAt = limits, time.Now()
 	if path != "" {

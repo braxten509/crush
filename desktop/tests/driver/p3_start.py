@@ -20,13 +20,8 @@ Engine run, on the fresh /tmp/home/proj: tests/check.sh p3_start.py
   LIST-034      opening a 500-item chat while the engine is held: "Opening
                 <title>…" with the mark and the seconds after 1 s; a second
                 switch wins once the engine answers.
-  LIST-012      the terminal app (hidden tmux, 6.4) starts a chat and sends in
-                it: the desktop's row turns working while the reply streams and
-                drops the state once it ends (p3_two_apps.py's LIST-012 step,
-                on a chat seeded through the engine, so it runs before P3.7's
-                composer exists).
   START-006     -s <id> opens that chat; -C the newest.
-  START-021     -s takes a full hash or a hash prefix (the terminal's own
+  START-021     -s takes a full hash or a hash prefix (crush's own
                 hashes, crush session list --json); "session not found: abc"
                 and `session ID "<p>" is ambiguous (N matches)` show as error
                 notices with the chat-list search focused.
@@ -83,7 +78,6 @@ seed_chat = pc.seed_chat
 AppRun, windows_of = pc.AppRun, pc.windows_of
 PROJ, HOMEDIR = pc.PROJ, pc.HOME
 CRUSH, APP = pc.CRUSH, pc.APP
-TMUX = pc.TMUX
 FIXTURE = (re.search(r"--fixture\s+(\S+)", os.environ.get("DESKTOP_ARGS", "")) or [None, None])[1]
 BUSY_WARNING = "Agent is busy, please wait before starting a new session..."
 LONG_REPLY = "Reconnect check: a long reply"  # scripts/stream2m.json: a reply of about 10-25 s
@@ -231,15 +225,6 @@ def poll(read, ok, timeout, every=0.1):
         time.sleep(every)
 
 
-def tmux(*args):
-    return subprocess.run(TMUX + list(args), capture_output=True, text=True)
-
-
-def pane():
-    r = tmux("capture-pane", "-p", "-t", "tui")
-    return r.stdout if r.returncode == 0 else ""
-
-
 def edit_config(path, change):
     with open(os.path.join(path, "crush.json")) as f:
         cfg = json.load(f)
@@ -292,7 +277,6 @@ def panel_rows(app, name):
 # --- Engine steps ------------------------------------------------------------
 
 def engine_run():
-    tmux("kill-server")
     main = AppRun.existing(probe_path, PROJ)
     extra = []
     client = None
@@ -483,40 +467,6 @@ def engine_run():
                 ok, _, took = poll(lambda: (selected(main), section(main, "start").get("screen")), lambda v: v == (big, "chat"), 20)
                 check(ok, f"the 500-item chat opens ({took:.1f} s)")
 
-        with step("LIST-012", out_dir):
-            pc.set_active_script(port, "stream2m")
-            shown = selected(main) or short
-            started = tmux("new-session", "-d", "-s", "tui", "-x", "200", "-y", "50",
-                           f"env CRUSH_CLIENT_SERVER=1 {CRUSH} --cwd {PROJ} -s {shown}")
-            check(started.returncode == 0, f"the terminal app starts in a hidden tmux ({started.stderr.strip()})")
-            # The terminal is ready once its screen has drawn and holds still.
-            last = {"pane": None}
-
-            def settled():
-                now, before_pane = pane(), last["pane"]
-                last["pane"] = now
-                return bool(now.strip()) and now == before_pane
-
-            poll(settled, bool, 15, 0.3)
-            before = {r.get("id") for r in rows(main)}
-            drawn = pane()
-            tmux("send-keys", "-t", "tui", "C-n")
-            poll(pane, lambda p: p != drawn, 5)
-            tmux("send-keys", "-t", "tui", "-l", "from the terminal")
-            tmux("send-keys", "-t", "tui", "Enter")
-            new_row = lambda: next((r for r in rows(main) if r.get("id") not in before), None)
-            working, row, _ = poll(new_row, lambda r: r is not None and r.get("state_kind") == "working", 45)
-            new_id = (row or {}).get("id")
-            check(new_id is not None, "the desktop's list gains the terminal's new chat")
-            check(working, f"its row turns working while the reply streams ({(row or {}).get('state_kind')!r})")
-            ended = bool(new_id) and poll(lambda: [m for m in client.messages(new_id) if m["role"] == "assistant"],
-                                          lambda ms: bool(ms) and ms[-1]["finished"], 45, 0.3)[0]
-            idle, row, _ = poll(new_row, lambda r: r is not None and not r.get("state_kind"), 30)
-            with open(os.path.join(out_dir, "LIST-012.pane.txt"), "w") as f:
-                f.write(pane())
-            check(ended and idle, f"and drops its state once the reply ends ({(row or {}).get('state_kind')!r})")
-            tmux("kill-server")
-
         with step("START-006", out_dir):
             close(main)
             app = AppRun("launch-s", out_dir, PROJ, args=["-s", short])
@@ -689,7 +639,6 @@ def engine_run():
                 for k in (footer_key, other_key):
                     client.post("config/remove", {"scope": 0, "key": k})
     finally:
-        tmux("kill-server")
         if client:
             client.leave()
         for app in extra:

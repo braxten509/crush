@@ -24,9 +24,9 @@ P3.1's rows that show at join (START-006, START-008, START-009).
                       the error crush_too_old and the gate with Try again; with
                       the link moved to a crush that has the engine, pressing
                       it joins.
-  connect-7-locked    another engine holds a fresh folder (a terminal app on an
-                      engine in another runtime folder, which the desktop's
-                      ensure cannot see): the error project_locked naming the
+  connect-7-locked    another engine holds a fresh folder (an engine started
+                      in another runtime folder, which the desktop's ensure
+                      cannot see): the error project_locked naming the
                       holder's PID, and the gate with Try again; once that
                       engine is stopped, pressing it joins.
   connect-8-no-folder START-008: --cwd /tmp/home/missing gives the error
@@ -59,7 +59,6 @@ MAIN_PROBE = "/tmp/probe.json"
 REAL_CRUSH = os.path.join(ROOT, "tests", "out", "bin", "crush")
 CRUSH = os.environ.get("DESKTOP_CRUSH") or REAL_CRUSH
 APP = os.environ.get("DESKTOP_APP") or os.path.join(ROOT, "electron", "crush-desktop")
-TMUX = ["tmux", "-L", "crushtest", "-f", "/dev/null"]
 
 TRY_AGAIN = "Try again"
 SLOW_SECONDS = 1.5  # connect-4's crush answers this late, so gate.starting shows
@@ -422,8 +421,6 @@ def main():
     probe_path, out_dir, port = sys.argv[1], sys.argv[2], sys.argv[3]
     main_app = AppRun.existing(probe_path, PROJ)
     extra = []
-    tmux = lambda *args: subprocess.run(TMUX + list(args), capture_output=True, text=True)
-    tmux("kill-server")
     try:
         with step("connect-1-flags", out_dir):
             p = subprocess.run([APP, "--probe", "/tmp/probe-flags.json", "-s", "abc", "-C"], capture_output=True, text=True, timeout=30)
@@ -526,24 +523,26 @@ def main():
             other = os.path.join(HOME, "other-run")
             os.makedirs(other, exist_ok=True)
             os.chmod(other, 0o700)  # a private runtime folder, as the engine requires
-            holder_tui = tmux("new-session", "-d", "-s", "other", "-x", "200", "-y", "50",
-                              f"env XDG_RUNTIME_DIR={other} CRUSH_CLIENT_SERVER=1 {REAL_CRUSH} --cwd {locked}")
+            # An engine no app joins waits CRUSH_ENGINE_FIRST_JOIN_GRACE before
+            # it gives the folder up: longer than this step.
+            holder_run = subprocess.run([REAL_CRUSH, "engine", "ensure", "--cwd", locked, "--timeout", "15s"],
+                                        env=dict(os.environ, XDG_RUNTIME_DIR=other, CRUSH_ENGINE_FIRST_JOIN_GRACE="300"),
+                                        capture_output=True, text=True, timeout=30)
             holder = None
             for _ in range(150):
                 holder = next((pid for pid, data_dir in engines(other) if (data_dir or "").startswith(locked)), None)
                 if holder:
                     break
                 time.sleep(0.2)
-            check(holder_tui.returncode == 0 and bool(holder),
-                  f"a terminal app holds the folder through an engine in another runtime folder (pid {holder})")
+            check(holder_run.returncode == 0 and bool(holder),
+                  f"an engine in another runtime folder holds the folder (pid {holder})")
             run = AppRun("locked", out_dir, locked)
             extra.append(run)
             out = join_outcome(run, 60)
             code, got = error_code(out)
             check(code == "project_locked" and str(holder) in got, f"the error is project_locked, naming the holder's PID ({got})")
             check_gate(run, "the gate shows the failure with its Try again button")
-            tmux("kill-session", "-t", "other")
-            # The holder would exit 10 s after its last client; stop it now.
+            # Stop the holder now rather than wait for its grace to end.
             if holder and alive(holder):
                 os.kill(holder, signal.SIGTERM)
             gone = False
@@ -582,7 +581,6 @@ def main():
             check(got == data_dir, f"START-009: with -D {data_dir} the engine's data_dir is that folder ({out['state']}, {got})")
             check(run.close(), "it closes")
     finally:
-        tmux("kill-server")
         for run in extra:
             if run.alive():
                 run.close(2)

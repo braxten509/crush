@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs Crush Desktop and the terminal crush on a Mac in one step. It
+# Installs Crush Desktop and crush, its engine, on a Mac in one step. It
 # checks the tools the build needs, then runs the app's own updater
 # (update.sh run): a fresh copy of the fork's main branch is built (the
 # screens, the helper, crush) and, only when every build passed, installed:
@@ -84,6 +84,6 @@ EOF
 CRUSH_BIN="$(command -v crush || echo "$HOME/.local/bin/crush")"
 case ":$USER_PATH:" in
   *":$(dirname "$CRUSH_BIN"):"*) ;;
-  *) say "Add $(dirname "$CRUSH_BIN") to your PATH so the app and your terminal find crush." ;;
+  *) say "Add $(dirname "$CRUSH_BIN") to your PATH so Crush Desktop finds crush." ;;
 esac
-say "Open Crush Desktop from Applications, or run crush-desktop in a terminal."
+say "Open Crush Desktop from Applications, or run crush in a terminal."

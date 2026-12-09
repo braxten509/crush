@@ -59,7 +59,7 @@ func tailscaleExecutable(platform string, lookPath func(string) (string, error))
 
 func inspectSetup(ctx context.Context, platform string, api tailnetAPI, installed bool) SetupInfo {
 	if platform != "linux" && platform != "darwin" {
-		return SetupInfo{State: SetupUnsupported, Title: "Setup is available on macOS and Linux", Detail: "Set up Tailscale yourself on this computer, then try /remote again."}
+		return SetupInfo{State: SetupUnsupported, Title: "Setup is available on macOS and Linux", Detail: "Set up Tailscale yourself on this computer, then try Remote control again."}
 	}
 	st, err := api.status(ctx)
 	if err != nil {

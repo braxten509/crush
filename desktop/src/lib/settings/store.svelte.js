@@ -147,14 +147,6 @@ export async function setStallRetrySeconds(text) {
   }
 }
 
-export async function setLaunchTarget(target) {
-  try {
-    await setOption("options.remote_launch_target", target);
-  } catch (error) {
-    notify("error", errorText(error));
-  }
-}
-
 // -- Time before a command is moved to the background
 // (internal/config/auto_background.go) --
 

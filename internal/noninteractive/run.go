@@ -82,14 +82,11 @@ func Run(ctx context.Context, b Backend, opts Options, term Terminal) error {
 		}
 	}
 
-	out := newOutput(ctx, cancel, term)
+	out := newOutput(term)
 
 	if err := b.Prepare(ctx); err != nil {
-		out.StopSpinner()
 		return err
 	}
-
-	defer out.StopSpinner()
 
 	sessionID, err := b.ResolveSession(ctx, opts.ContinueSessionID, opts.UseLast)
 	if err != nil {
@@ -105,7 +102,6 @@ func Run(ctx context.Context, b Backend, opts Options, term Terminal) error {
 	// own chat, which keeps them; no other chat sees them.
 	if chosen != nil || opts.Account != "" || opts.ReasoningEffort != "" || opts.Fast {
 		if err := tuneChatModel(ctx, b, sessionID, chosen, opts.Account, opts.ReasoningEffort, opts.Fast); err != nil {
-			out.StopSpinner()
 			return err
 		}
 	}

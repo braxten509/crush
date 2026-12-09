@@ -289,7 +289,7 @@ func runSessionShow(cmd *cobra.Command, args []string) error {
 	if sessionShowJSON {
 		return outputSessionJSON(cmd.OutOrStdout(), sess, msgPtrs)
 	}
-	return outputSessionHuman(ctx, svc.cfg, sess, msgPtrs)
+	return outputSessionText(cmd.OutOrStdout(), sess, msgPtrs)
 }
 
 func runSessionDelete(cmd *cobra.Command, args []string) error {
@@ -396,13 +396,10 @@ func runSessionLast(cmd *cobra.Command, _ []string) error {
 	if sessionLastJSON {
 		return outputSessionJSON(cmd.OutOrStdout(), sess, msgPtrs)
 	}
-	return outputSessionHuman(ctx, svc.cfg, sess, msgPtrs)
+	return outputSessionText(cmd.OutOrStdout(), sess, msgPtrs)
 }
 
-const (
-	sessionOutputWidth     = 80
-	sessionMaxContentWidth = 120
-)
+const sessionOutputWidth = 80
 
 func isBrokenPipe(err error) bool {
 	if err == nil {

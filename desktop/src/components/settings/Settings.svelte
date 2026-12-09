@@ -31,7 +31,6 @@
     setInterruptAfterToolCalls,
     toggleInterruptSubAgents,
     setStallRetrySeconds,
-    setLaunchTarget,
     setSidebarShown,
     toggleAgentCpus,
     toggleAutoEmbedChats,
@@ -401,15 +400,6 @@
     <FallbackOrder />
   {/if}
   {#if section === "phone"}
-    <div class="row" class:saving={Boolean(saving.launch_target)}>
-      <span class="name">Phone opens new chats in</span>
-      {#if saving.launch_target}<span class="saving-text">Saving…</span>{/if}
-      <span class="choices" role="radiogroup" aria-label="Phone opens new chats in">
-        {#each [["terminal", "Terminal"], ["desktop", "Desktop"]] as [id, label] (id)}
-          <button type="button" class="choice" role="radio" disabled={Boolean(saving.launch_target)} aria-checked={(options().remote_launch_target || "terminal") === id} onclick={() => runSave("launch_target", () => setLaunchTarget(id))}>{label}</button>
-        {/each}
-      </span>
-    </div>
     <div class="row">
       <span class="name">Launcher password</span>
       <span class="value">{hasPassword ? "Set" : "Not set"}</span>

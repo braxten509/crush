@@ -525,16 +525,6 @@ func killProcess(pid int, byUser bool) error {
 	return nil
 }
 
-// EndBackgroundProcess ends a listed background process as a clean-up that
-// is not the user's stop of that one process (a new chat that starts clean):
-// nothing tells the agent the user stopped it.
-func EndBackgroundProcess(process Process) error {
-	if process.JobID != "" {
-		return shell.GetBackgroundShellManager().Kill(process.JobID)
-	}
-	return killProcess(process.PID, false)
-}
-
 func signal(pid int, sig syscall.Signal) {
 	if p, err := os.FindProcess(pid); err == nil {
 		_ = p.Signal(sig)

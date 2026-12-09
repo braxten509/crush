@@ -1,24 +1,16 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 	"time"
 
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools"
-	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
-	"github.com/charmbracelet/crush/internal/ui/chat"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/x/exp/charmtone"
-	"github.com/charmbracelet/x/term"
 )
 
 func messagePtrs(msgs []message.Message) []*message.Message {
@@ -63,68 +55,46 @@ func outputSessionJSON(w io.Writer, sess session.Session, msgs []*message.Messag
 	return enc.Encode(output)
 }
 
-func outputSessionHuman(ctx context.Context, cfg *config.ConfigStore, sess session.Session, msgs []*message.Message) error {
-	styles := common.ThemeStylesFromConfig(cfg.Config())
-	toolResults := chat.BuildToolResultMap(msgs)
-
-	width := sessionOutputWidth
-	if w, _, err := term.GetSize(os.Stdout.Fd()); err == nil && w > 0 {
-		width = w
-	}
-	contentWidth := min(width, sessionMaxContentWidth)
-
-	keyStyle := lipgloss.NewStyle().Foreground(charmtone.Damson)
-	valStyle := lipgloss.NewStyle().Foreground(charmtone.Malibu)
-
-	hash := session.HashID(sess.ID)[:12]
-	created := time.Unix(sess.CreatedAt, 0).Format("Mon Jan 2 15:04:05 2006 -0700")
-
-	skills := extractSkillsFromMessages(msgs)
-
-	// Render to buffer to determine actual height
-	var buf strings.Builder
-
-	fmt.Fprintln(&buf, keyStyle.Render("ID:    ")+valStyle.Render(hash))
-	fmt.Fprintln(&buf, keyStyle.Render("UUID:  ")+valStyle.Render(sess.ID))
-	fmt.Fprintln(&buf, keyStyle.Render("Title: ")+valStyle.Render(sess.Title))
-	fmt.Fprintln(&buf, keyStyle.Render("Date:  ")+valStyle.Render(created))
-	if len(skills) > 0 {
-		skillNames := make([]string, len(skills))
-		for i, s := range skills {
-			timestamp := time.Unix(sess.CreatedAt, 0).Format("15:04:05 -0700")
-			if s.LoadedAt != "" {
-				if t, err := time.Parse(time.RFC3339, s.LoadedAt); err == nil {
-					timestamp = t.Format("15:04:05 -0700")
-				}
-			}
-			skillNames[i] = fmt.Sprintf("%s (%s)", s.Name, timestamp)
-		}
-		fmt.Fprintln(&buf, keyStyle.Render("Skills: ")+valStyle.Render(strings.Join(skillNames, ", ")))
-	}
-	fmt.Fprintln(&buf)
-
-	first := true
+// outputSessionText writes the session as plain text: its title and
+// numbers, then each message's text, reasoning, tool calls and results.
+func outputSessionText(w io.Writer, sess session.Session, msgs []*message.Message) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n", strings.ReplaceAll(sess.Title, "\n", " "))
+	fmt.Fprintf(&b, "%s · created %s · %d tokens · $%.4f\n",
+		session.HashID(sess.ID)[:12],
+		time.Unix(sess.CreatedAt, 0).Format(time.RFC3339),
+		sess.PromptTokens+sess.CompletionTokens,
+		sess.Cost,
+	)
 	for _, msg := range msgs {
-		items := chat.ExtractMessageItems(&styles, msg, toolResults, "")
-		for _, item := range items {
-			if !first {
-				fmt.Fprintln(&buf)
+		role := string(msg.Role)
+		if msg.Model != "" {
+			role += " (" + msg.Model + ")"
+		}
+		fmt.Fprintf(&b, "\n── %s ──\n", role)
+		for _, part := range convertParts(msg.Parts) {
+			switch part.Type {
+			case "text":
+				fmt.Fprintf(&b, "%s\n", strings.TrimRight(part.Text, "\n"))
+			case "reasoning":
+				fmt.Fprintf(&b, "[thinking] %s\n", strings.TrimRight(part.Thinking, "\n"))
+			case "tool_call":
+				fmt.Fprintf(&b, "[tool call] %s %s\n", part.Name, part.Input)
+			case "tool_result":
+				label := "[tool result]"
+				if part.IsError {
+					label = "[tool error]"
+				}
+				fmt.Fprintf(&b, "%s %s: %s\n", label, part.Name, strings.TrimRight(part.Content, "\n"))
+			case "binary":
+				fmt.Fprintf(&b, "[file] %s, %d bytes\n", part.MIMEType, part.Size)
+			case "image_url":
+				fmt.Fprintf(&b, "[image] %s\n", part.URL)
 			}
-			first = false
-			fmt.Fprintln(&buf, item.Render(contentWidth))
 		}
 	}
-	fmt.Fprintln(&buf)
-
-	contentHeight := strings.Count(buf.String(), "\n")
-	w, cleanup, usingPager := sessionWriter(ctx, contentHeight)
-	defer cleanup()
-
-	_, err := io.WriteString(w, buf.String())
-	// Ignore broken pipe errors when using a pager. This happens when the user
-	// exits the pager early (e.g., pressing 'q' in less), which closes the pipe
-	// and causes subsequent writes to fail. These errors are expected user behavior.
-	if err != nil && usingPager && isBrokenPipe(err) {
+	_, err := io.WriteString(w, b.String())
+	if err != nil && isBrokenPipe(err) {
 		return nil
 	}
 	return err

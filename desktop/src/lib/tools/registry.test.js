@@ -1,7 +1,7 @@
 // CHAT-046 to CHAT-079: what each tool's row shows, against the terminal's
-// own answer files (internal/ui/chat/testdata/TestStandardToolRendering.golden
-// from tool_render_test.go and TestDockerMCPToolRendering.golden from
-// docker_mcp_test.go), plus the per-tool rules of bash.go, file.go, mcp.go,
+// own answer files (testdata/TestStandardToolRendering.golden from the
+// removed terminal UI's tool_render_test.go and TestDockerMCPToolRendering.golden
+// from its docker_mcp_test.go), plus the per-tool rules of bash.go, file.go, mcp.go,
 // generic.go, agent.go and edit_error_test.go.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -17,7 +17,7 @@ function stripAnsi(text) {
 }
 
 function goldenBlocks(file) {
-  const text = stripAnsi(readFileSync(new URL(`../../../../internal/ui/chat/testdata/${file}`, import.meta.url), "utf8"));
+  const text = stripAnsi(readFileSync(new URL(`./testdata/${file}`, import.meta.url), "utf8"));
   return text
     .split(/^(?==== )/m)
     .filter(Boolean)

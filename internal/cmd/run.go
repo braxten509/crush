@@ -17,14 +17,12 @@ import (
 	"github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/event"
-	"github.com/charmbracelet/crush/internal/format"
 	"github.com/charmbracelet/crush/internal/herdr"
 	"github.com/charmbracelet/crush/internal/noninteractive"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
-	"github.com/charmbracelet/crush/internal/ui/anim"
-	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/workspace"
+	"github.com/charmbracelet/x/term"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
@@ -48,9 +46,6 @@ crush run "What is this code doing?" <<< prrr.go
 # Redirect output to a file
 crush run "Generate a hot README for this project" > MY_HOT_README.md
 
-# Run in quiet mode (hide the spinner)
-crush run --quiet "Generate a README for this project"
-
 # Run in verbose mode (show logs)
 crush run --verbose "Generate a README for this project"
 
@@ -73,7 +68,6 @@ crush run --continue "Follow up on your last response"
 		_, crashDone := recordCrashes()
 		defer crashDone()
 		var (
-			quiet, _           = cmd.Flags().GetBool("quiet")
 			verbose, _         = cmd.Flags().GetBool("verbose")
 			largeModel, _      = cmd.Flags().GetString("model")
 			smallModel, _      = cmd.Flags().GetString("small-model")
@@ -120,16 +114,17 @@ crush run --continue "Follow up on your last response"
 			UseLast:           useLast,
 		}
 
-		hideSpinner := quiet || verbose
 		if useClientServer(cmd) {
-			return runOnServer(ctx, cmd, opts, verbose, hideSpinner)
+			return runOnServer(ctx, cmd, opts, verbose)
 		}
-		return runInProcess(ctx, cmd, opts, verbose, hideSpinner)
+		return runInProcess(ctx, cmd, opts, verbose)
 	},
 }
 
 func init() {
-	runCmd.Flags().BoolP("quiet", "q", false, "Hide spinner")
+	// There is no spinner any more; --quiet is still accepted.
+	runCmd.Flags().BoolP("quiet", "q", false, "Accepted for compatibility")
+	_ = runCmd.Flags().MarkHidden("quiet")
 	runCmd.Flags().BoolP("verbose", "v", false, "Show logs")
 	runCmd.Flags().StringP("model", "m", "", "Model to use. Accepts 'model' or 'provider/model' to disambiguate models with the same name across providers")
 	runCmd.Flags().String("small-model", "", "Helper model (titles) for this run only. If not provided, uses the helper model from Settings")
@@ -143,7 +138,7 @@ func init() {
 
 // runOnServer runs a `crush run` turn on the Crush server, starting it if
 // needed.
-func runOnServer(ctx context.Context, cmd *cobra.Command, opts noninteractive.Options, verbose, hideSpinner bool) error {
+func runOnServer(ctx context.Context, cmd *cobra.Command, opts noninteractive.Options, verbose bool) error {
 	c, ws, cleanup, err := connectToServer(cmd)
 	if err != nil {
 		return err
@@ -153,7 +148,7 @@ func runOnServer(ctx context.Context, cmd *cobra.Command, opts noninteractive.Op
 	event.AppInitialized()
 
 	if !ws.Config.IsConfigured() {
-		return fmt.Errorf("no providers configured - please run 'crush' to set up a provider interactively")
+		return fmt.Errorf("no providers configured - please set up a provider in Crush Desktop (run 'crush')")
 	}
 
 	clientWs := workspace.NewClientWorkspace(c, *ws)
@@ -173,11 +168,11 @@ func runOnServer(ctx context.Context, cmd *cobra.Command, opts noninteractive.Op
 		slog.SetDefault(slog.New(log.New(os.Stderr)))
 	}
 
-	return noninteractive.Run(ctx, &clientRun{c: c, ws: ws}, opts, runTerminal(ws.Config, hideSpinner))
+	return noninteractive.Run(ctx, &clientRun{c: c, ws: ws}, opts, runTerminal(ws.Config))
 }
 
 // runInProcess runs a `crush run` turn in this process.
-func runInProcess(ctx context.Context, cmd *cobra.Command, opts noninteractive.Options, verbose, hideSpinner bool) error {
+func runInProcess(ctx context.Context, cmd *cobra.Command, opts noninteractive.Options, verbose bool) error {
 	appInstance, cleanup, err := setupLocalApp(cmd)
 	if err != nil {
 		return err
@@ -187,7 +182,7 @@ func runInProcess(ctx context.Context, cmd *cobra.Command, opts noninteractive.O
 	event.AppInitialized()
 
 	if !appInstance.Config().IsConfigured() {
-		return fmt.Errorf("no providers configured - please run 'crush' to set up a provider interactively")
+		return fmt.Errorf("no providers configured - please set up a provider in Crush Desktop (run 'crush')")
 	}
 
 	if verbose {
@@ -207,26 +202,15 @@ func runInProcess(ctx context.Context, cmd *cobra.Command, opts noninteractive.O
 		return fmt.Errorf("failed to reinitialize agent for non-interactive mode: %w", err)
 	}
 
-	return noninteractive.Run(ctx, appInstance.NonInteractive(), opts, runTerminal(appInstance.Config(), hideSpinner))
+	return noninteractive.Run(ctx, appInstance.NonInteractive(), opts, runTerminal(appInstance.Config()))
 }
 
-// runTerminal describes how `crush run` presents itself on this terminal:
-// the reply on stdout, and, unless hidden, a spinner themed from cfg.
-func runTerminal(cfg *config.Config, hideSpinner bool) noninteractive.Terminal {
+// runTerminal describes how `crush run` presents itself: the reply on
+// stdout, with the terminal's progress bar unless cfg turns it off.
+func runTerminal(cfg *config.Config) noninteractive.Terminal {
 	return noninteractive.Terminal{
-		Stdout:      os.Stdout,
-		HideSpinner: hideSpinner,
-		Progress:    cfg.Options.Progress == nil || *cfg.Options.Progress,
-		NewSpinner: func(ctx context.Context, cancel context.CancelFunc) noninteractive.Spinner {
-			t := common.ThemeStylesFromConfig(cfg)
-			return format.NewSpinner(ctx, cancel, anim.Settings{
-				Size:        10,
-				Label:       "Generating",
-				GradColorA:  t.WorkingGradFromColor,
-				GradColorB:  t.WorkingGradToColor,
-				CycleColors: true,
-			})
-		},
+		Stdout:   os.Stdout,
+		Progress: cfg.Options.Progress == nil || *cfg.Options.Progress,
 	}
 }
 
@@ -336,7 +320,6 @@ func (r *clientRun) Stream(ctx context.Context, out *noninteractive.Output, sess
 		select {
 		case ev, ok := <-events:
 			if !ok {
-				out.StopSpinner()
 				return nil
 			}
 
@@ -345,7 +328,7 @@ func (r *clientRun) Stream(ctx context.Context, out *noninteractive.Output, sess
 				hc.HandleEvent(hev)
 			}
 
-			done, err := stream.handle(ev, out.StopSpinner)
+			done, err := stream.handle(ev)
 			if err != nil {
 				return err
 			}
@@ -354,7 +337,6 @@ func (r *clientRun) Stream(ctx context.Context, out *noninteractive.Output, sess
 			}
 
 		case <-ctx.Done():
-			out.StopSpinner()
 			cancelCtx, cancelRequest := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancelRequest()
 			_ = r.c.CancelAgentSession(cancelCtx, r.ws.ID, sessionID)
@@ -389,15 +371,8 @@ type runStream struct {
 // handle processes one SSE event. Returns done=true when the run
 // loop should exit (RunComplete observed); returns an error only
 // when the agent run failed (not on context cancel — that path is
-// handled by the caller's select). stopSpinner is called on the
-// first observable assistant output and on completion; passing nil
-// is safe for tests.
-func (s *runStream) handle(ev any, stopSpinner func()) (done bool, err error) {
-	stop := func() {
-		if stopSpinner != nil {
-			stopSpinner()
-		}
-	}
+// handled by the caller's select).
+func (s *runStream) handle(ev any) (done bool, err error) {
 	switch e := ev.(type) {
 	case pubsub.Event[proto.Message]:
 		msg := e.Payload
@@ -407,7 +382,6 @@ func (s *runStream) handle(ev any, stopSpinner func()) (done bool, err error) {
 		if s.runID != "" {
 			return false, nil
 		}
-		stop()
 
 		content := msg.Content().String()
 		readBytes := s.read[msg.ID]
@@ -449,7 +423,6 @@ func (s *runStream) handle(ev any, stopSpinner func()) (done bool, err error) {
 		} else if e.Payload.SessionID != s.sessionID {
 			return false, nil
 		}
-		stop()
 		if e.Payload.Error != "" && !e.Payload.Cancelled {
 			return true, fmt.Errorf("agent run failed: %s", e.Payload.Error)
 		}
@@ -495,7 +468,6 @@ func (s *runStream) handle(ev any, stopSpinner func()) (done bool, err error) {
 		} else if e.Payload.SessionID == "" || e.Payload.SessionID != s.sessionID {
 			return false, nil
 		}
-		stop()
 		return true, fmt.Errorf("agent error: %w", e.Payload.Error)
 	}
 	return false, nil
@@ -579,4 +551,24 @@ func resolveSessionByID(ctx context.Context, c *client.Client, wsID, id string) 
 	default:
 		return nil, fmt.Errorf("session ID %q is ambiguous (%d matches)", id, len(matches))
 	}
+}
+
+// MaybePrependStdin puts piped or redirected standard input before prompt.
+func MaybePrependStdin(prompt string) (string, error) {
+	if term.IsTerminal(os.Stdin.Fd()) {
+		return prompt, nil
+	}
+	fi, err := os.Stdin.Stat()
+	if err != nil {
+		return prompt, err
+	}
+	// Check if stdin is a named pipe ( | ) or regular file ( < ).
+	if fi.Mode()&os.ModeNamedPipe == 0 && !fi.Mode().IsRegular() {
+		return prompt, nil
+	}
+	bts, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return prompt, err
+	}
+	return string(bts) + "\n\n" + prompt, nil
 }

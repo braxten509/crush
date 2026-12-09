@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/desktopapp"
 	"github.com/stretchr/testify/require"
 )
 
@@ -120,11 +121,18 @@ func TestPasswordIsStoredAsAHashOwnerOnly(t *testing.T) {
 	require.Equal(t, os.FileMode(0o600), st.Mode().Perm())
 }
 
-func TestDefaultLaunchCommandPassesTheLaunchID(t *testing.T) {
-	t.Setenv("CRUSH_LAUNCH_COMMAND", `echo "$CRUSH_REMOTE_LAUNCH $CRUSH_EXE"`)
-	cmd, err := DefaultLaunchCommand("/bin/crush", t.TempDir(), nil)("abc123")
+// TestDefaultLaunchCommandOpensANewDesktopChatInHome: the phone's window is
+// Crush Desktop on a new chat in the home folder, told its launch id.
+// Nothing is started.
+func TestDefaultLaunchCommandOpensANewDesktopChatInHome(t *testing.T) {
+	bin := t.TempDir()
+	app := filepath.Join(bin, desktopapp.Command)
+	require.NoError(t, os.WriteFile(app, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	t.Setenv("PATH", bin)
+	home := t.TempDir()
+	cmd, err := DefaultLaunchCommand(home)("abc123")
 	require.NoError(t, err)
-	out, err := cmd.Output()
-	require.NoError(t, err)
-	require.Equal(t, "abc123 /bin/crush\n", string(out))
+	require.Equal(t, []string{app, "--project", home, "--new-chat"}, cmd.Args)
+	require.Equal(t, home, cmd.Dir)
+	require.Contains(t, cmd.Env, LaunchEnv+"=abc123")
 }

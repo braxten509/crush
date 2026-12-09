@@ -1,35 +1,18 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/signal"
-	"sync"
 
-	tea "charm.land/bubbletea/v2"
 	fang "charm.land/fang/v2"
-	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/colorprofile"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/event"
-	"github.com/charmbracelet/crush/internal/memlimit"
-	"github.com/charmbracelet/crush/internal/session"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/exitbanner"
-	ui "github.com/charmbracelet/crush/internal/ui/model"
-	"github.com/charmbracelet/crush/internal/ui/sessionhost"
+	"github.com/charmbracelet/crush/internal/desktopapp"
 	"github.com/charmbracelet/crush/internal/version"
-	"github.com/charmbracelet/crush/internal/workspace"
-	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/x/exp/charmtone"
-	"github.com/charmbracelet/x/term"
-	"github.com/pkg/browser"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 var clientHost string
@@ -40,22 +23,23 @@ func init() {
 	rootCmd.PersistentFlags().BoolP("debug", "d", false, "Debug")
 	rootCmd.PersistentFlags().StringVarP(&clientHost, "host", "H", "", "Connect to a specific crush server host (for advanced users)")
 	rootCmd.Flags().BoolP("help", "h", false, "Help")
-	// Accept the old flag in existing launchers. Workspaces always skip prompts.
-	rootCmd.Flags().BoolP("yolo", "y", true, "Legacy approval flag")
-	_ = rootCmd.Flags().MarkHidden("yolo")
 	rootCmd.PersistentFlags().StringSlice("channels", nil, "MCP servers to enable as channels (repeatable), e.g. --channels server:webhook")
 	_ = rootCmd.PersistentFlags().MarkHidden("channels")
-	rootCmd.Flags().StringP("session", "s", "", "Continue a previous session by ID")
-	rootCmd.Flags().BoolP("continue", "C", false, "Continue the most recent session")
+	rootCmd.Flags().StringP("session", "s", "", "Open a previous session by ID")
+	rootCmd.Flags().BoolP("continue", "C", false, "Open the most recent session")
 	rootCmd.MarkFlagsMutuallyExclusive("session", "continue")
-	rootCmd.Flags().Bool("single", false, "Show one session in this terminal, without the session list")
+	// Flags of the removed terminal interface, still accepted so existing
+	// launchers keep working.
+	rootCmd.Flags().BoolP("yolo", "y", true, "Legacy approval flag")
+	_ = rootCmd.Flags().MarkHidden("yolo")
+	rootCmd.Flags().Bool("single", false, "Legacy terminal flag")
+	_ = rootCmd.Flags().MarkHidden("single")
 
 	rootCmd.AddCommand(
 		runCmd,
 		dirsCmd,
 		projectsCmd,
 		saveProjectCmd,
-		openProjectCmd,
 		updateProvidersCmd,
 		logsCmd,
 		logoutCmd,
@@ -68,175 +52,61 @@ func init() {
 
 var rootCmd = &cobra.Command{
 	Use:   "crush",
-	Short: "A terminal-first AI assistant for software development",
-	Long:  "A glamorous, terminal-first AI assistant for software development and adjacent tasks",
+	Short: "Crush's engine and tools; without a command it opens Crush Desktop",
+	Long: `Crush is an AI assistant for software development. Its app is Crush Desktop;
+this program is the engine the app runs and the tools around it. Without a
+command it opens Crush Desktop in the current folder.`,
 	Example: `
-# Run in interactive mode
+# Open Crush Desktop in this folder
 crush
 
-# Run non-interactively
-crush run "Guess my 5 favorite Pokémon"
+# Open Crush Desktop in another folder
+crush --cwd /path/to/project
 
-# Run a non-interactively with pipes and redirection
-cat README.md | crush run "make this more glamorous" > GLAMOROUS_README.md
-
-# Run with debug logging in a specific directory
-crush --debug --cwd /path/to/project
-
-# Run with custom data directory
-crush --data-dir /path/to/custom/.crush
-
-# Continue a previous session
+# Open a previous session, or the most recent one
 crush --session {session-id}
-
-# Continue the most recent session
 crush --continue
 
-# Show one session, without the session list
-crush --single
+# Run a prompt without the app
+crush run "Guess my 5 favorite Pokémon"
+
+# Run with pipes and redirection
+cat README.md | crush run "make this more glamorous" > GLAMOROUS_README.md
   `,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		// Join the memory box shared by every Crush window before
-		// anything is started, so all of it counts toward the limit.
-		// Without a user systemd Crush simply runs unlimited.
-		_ = memlimit.Join(memlimit.Slice)
-		if code, guarded := runCrashGuarded(); guarded {
-			os.Exit(code)
-		}
-		crashFile, crashDone := recordCrashes()
-		defer crashDone()
-		if useSessionHost(cmd) {
-			return runSessionHost(cmd)
-		}
-		sessionID, _ := cmd.Flags().GetString("session")
-		continueLast, _ := cmd.Flags().GetBool("continue")
-
-		ws, shutdown, err := setupWorkspaceWithProgressBar(cmd)
-		if err != nil {
-			return err
-		}
-		cleanup := sync.OnceFunc(shutdown)
-		defer cleanup()
-
-		if sessionID != "" {
-			sess, err := resolveWorkspaceSessionID(cmd.Context(), ws, sessionID)
-			if err != nil {
-				return err
-			}
-			sessionID = sess.ID
-		}
-
-		event.AppInitialized()
-
-		com := common.DefaultCommon(ws)
-		model := ui.New(com, sessionID, continueLast)
-
-		inputFilter := ui.NewFilter()
-		var env uv.Environ = os.Environ()
-		// Don't leak the errors to the TUI
-		browser.Stderr = nil
-		browser.Stdout = nil
-		program := tea.NewProgram(
-			model,
-			tea.WithEnvironment(env),
-			tea.WithContext(cmd.Context()),
-			tea.WithFilter(inputFilter.Filter),
-		)
-		model.SetProgram(program)
-		go ws.Subscribe(program)
-		sessionhost.QuitOnHangup(program.Quit)
-
-		showScrollMarker := sync.OnceFunc(hideKonsoleScrollMarker(env, os.Stdout, term.IsTerminal(os.Stdout.Fd())))
-		defer showScrollMarker()
-		watchCtx, stopWatching := context.WithCancel(cmd.Context())
-		go ui.WatchTerminalBackground(watchCtx, model, program.Send)
-		restoreStderr := quietStderr(crashFile)
-		_, err = program.Run()
-		restoreStderr()
-		stopWatching()
-		showScrollMarker()
-		if err != nil {
-			event.Error(err)
-			slog.Error("TUI run error", "error", err)
-			return errors.New("Crush crashed. If metrics are enabled, we were notified about it. If you'd like to report it, please copy the stacktrace above and open an issue at https://github.com/charmbracelet/crush/issues/new?template=bug.yml") //nolint:staticcheck
-		}
-		if draft := model.CurrentSession(); draft != nil && !ws.AgentIsSessionBusy(draft.ID) {
-			if cleaner, ok := ws.(session.EmptySessionWorkspace); ok {
-				if err := cleaner.DiscardEmptySession(context.Background(), draft.ID); err != nil {
-					slog.Warn("Could not discard empty chat", "error", err)
-				}
-			}
-		}
-		if dir := model.RelaunchDir(); dir != "" {
-			cleanup()
-			args := relaunchArgs(cmd, dir)
-			if id, data := model.RelaunchSession(); id != "" {
-				args = append(args, "--session", id, "--data-dir", data)
-			}
-			launchDir := dir
-			if _, remote := ws.(*workspace.ClientWorkspace); remote {
-				launchDir, _ = os.Getwd()
-			}
-			return relaunch(launchDir, args)
-		}
-		var banner config.ExitBanner
-		if cfg := com.Config(); cfg != nil {
-			banner = cfg.Options.TUI.ExitBanner
-		}
-		printSessionResume(model, banner, ws)
-		return nil
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		return openDesktop(cmd)
 	},
 }
 
-var heartbit = lipgloss.NewStyle().Foreground(charmtone.Dolly).SetString(`
-    ▄▄▄▄▄▄▄▄    ▄▄▄▄▄▄▄▄
-  ███████████  ███████████
-████████████████████████████
-████████████████████████████
-██████████▀██████▀██████████
-██████████ ██████ ██████████
-▀▀██████▄████▄▄████▄██████▀▀
-  ████████████████████████
-    ████████████████████
-       ▀▀██████████▀▀
-           ▀▀▀▀▀▀
-`)
-
-// printSessionResume prints the exit banner after the TUI exits, including the
-// session title and the hint to resume it with `crush -s <id>`. The banner
-// style decides how much of that is shown; see config.ExitBanner.
-func printSessionResume(model *ui.UI, banner config.ExitBanner, ws workspace.Workspace) {
-	tw, _, _ := term.GetSize(os.Stdout.Fd())
-	saved := model.CurrentSession()
-	if saved != nil {
-		if fresh, err := ws.GetSession(context.Background(), saved.ID); err == nil {
-			saved = &fresh
-		} else {
-			saved = nil
-		}
+// openDesktop opens Crush Desktop, which replaced Crush's terminal
+// interface, in the current folder. The app reads the flags Crush always
+// took, so the ones given are passed on.
+func openDesktop(cmd *cobra.Command) error {
+	dir, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("failed to get current working directory: %v", err)
 	}
-	body := exitbanner.Render(banner, saved, tw)
-	if body == "" {
-		return
-	}
-	fmt.Fprintln(colorprofile.NewWriter(os.Stderr, os.Environ()), body)
+	return desktopapp.Open(dir, nil, desktopArgs(cmd.Flags())...)
 }
 
-// relaunchArgs keeps session-wide flags but drops project-specific ones
-// (session, continue, data dir) when restarting Crush in another project.
-func relaunchArgs(cmd *cobra.Command, dir string) []string {
-	args := []string{"--cwd", dir}
-	debug, _ := cmd.Flags().GetBool("debug")
-	args = append(args, fmt.Sprintf("--debug=%t", debug))
-	if cmd.Flags().Changed("host") {
-		args = append(args, "--host", clientHost)
-	}
+// desktopArgs turns the flags set on the command line into Crush Desktop's.
+func desktopArgs(flags *pflag.FlagSet) []string {
+	var args []string
+	flags.Visit(func(f *pflag.Flag) {
+		switch f.Name {
+		case "cwd", "data-dir", "host", "session":
+			args = append(args, "--"+f.Name, f.Value.String())
+		case "debug", "continue":
+			args = append(args, "--"+f.Name+"="+f.Value.String())
+		case "channels":
+			channels, _ := flags.GetStringSlice("channels")
+			for _, channel := range channels {
+				args = append(args, "--channels", channel)
+			}
+		}
+	})
 	return args
 }
-
-// copied from cobra:
-const defaultVersionTemplate = `{{with .DisplayName}}{{printf "%s " .}}{{end}}{{printf "version %s" .Version}}
-`
 
 func Execute() {
 	// FIXME: config.Load uses slog internally during provider resolution,
@@ -251,20 +121,6 @@ func Execute() {
 	// Test seams, only in crushtest builds (seams_crushtest.go).
 	installTestSeams()
 
-	// NOTE: very hacky: we create a colorprofile writer with STDOUT, then make
-	// it forward to a bytes.Buffer, write the colored heartbit to it, and then
-	// finally prepend it in the version template.
-	// Unfortunately cobra doesn't give us a way to set a function to handle
-	// printing the version, and PreRunE runs after the version is already
-	// handled, so that doesn't work either.
-	// This is the only way I could find that works relatively well.
-	if term.IsTerminal(os.Stdout.Fd()) {
-		var b bytes.Buffer
-		w := colorprofile.NewWriter(os.Stdout, os.Environ())
-		w.Forward = &b
-		_, _ = w.WriteString(heartbit.String())
-		rootCmd.SetVersionTemplate(b.String() + "\n" + defaultVersionTemplate)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), terminationSignals()...)
 	err := fang.Execute(
 		ctx,
@@ -284,51 +140,6 @@ func Execute() {
 		os.Exit(130)
 	case err != nil:
 		os.Exit(1)
-	}
-}
-
-func MaybePrependStdin(prompt string) (string, error) {
-	if term.IsTerminal(os.Stdin.Fd()) {
-		return prompt, nil
-	}
-	fi, err := os.Stdin.Stat()
-	if err != nil {
-		return prompt, err
-	}
-	// Check if stdin is a named pipe ( | ) or regular file ( < ).
-	if fi.Mode()&os.ModeNamedPipe == 0 && !fi.Mode().IsRegular() {
-		return prompt, nil
-	}
-	bts, err := io.ReadAll(os.Stdin)
-	if err != nil {
-		return prompt, err
-	}
-	return string(bts) + "\n\n" + prompt, nil
-}
-
-// resolveWorkspaceSessionID resolves a session ID that may be a full
-// UUID, full hash, or hash prefix. Works against the Workspace
-// interface so both local and client/server paths get hash prefix
-// support.
-func resolveWorkspaceSessionID(ctx context.Context, ws workspace.Workspace, id string) (session.Session, error) {
-	if sess, err := ws.GetSession(ctx, id); err == nil {
-		return sess, nil
-	}
-
-	sessions, err := ws.ListSessions(ctx)
-	if err != nil {
-		return session.Session{}, err
-	}
-
-	matches := sessionsMatchingHash(sessions, id, func(s session.Session) string { return s.ID })
-
-	switch len(matches) {
-	case 0:
-		return session.Session{}, fmt.Errorf("session not found: %s", id)
-	case 1:
-		return matches[0], nil
-	default:
-		return session.Session{}, fmt.Errorf("session ID %q is ambiguous (%d matches)", id, len(matches))
 	}
 }
 

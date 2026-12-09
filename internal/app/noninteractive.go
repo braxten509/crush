@@ -182,7 +182,6 @@ func (n nonInteractive) Stream(ctx context.Context, out *noninteractive.Output, 
 
 		select {
 		case result := <-done:
-			out.StopSpinner()
 			if result.err != nil {
 				if errors.Is(result.err, context.Canceled) || errors.Is(result.err, agent.ErrRequestCancelled) {
 					slog.Debug("Non-interactive: agent processing cancelled", "session_id", sessionID)
@@ -210,15 +209,12 @@ func (n nonInteractive) Stream(ctx context.Context, out *noninteractive.Output, 
 		case event := <-messageEvents:
 			msg := event.Payload
 			if msg.SessionID == sessionID && msg.Role == message.Assistant && len(msg.Parts) > 0 {
-				out.StopSpinner()
-
 				if err := printer.print(msg); err != nil {
 					return err
 				}
 			}
 
 		case <-ctx.Done():
-			out.StopSpinner()
 			return ctx.Err()
 		}
 	}

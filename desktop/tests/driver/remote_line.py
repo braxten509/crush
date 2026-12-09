@@ -7,10 +7,6 @@ real engine and the Tailscale stand-in (seam remote), real keys and clicks:
 - the line belongs to the chat: a new chat takes it away and another chat
   shows none, the phone's share still names the first chat, and going back
   to that chat shows the line again;
-- the terminal app showing that chat opens its Remote Control on the share
-  the desktop turned on, and turning it off there takes the desktop's line
-  away and stops the share; turned on again from the terminal, the
-  desktop's line comes back;
 - a click on the line opens the Remote control sheet for that chat; Turn off
   there takes it away and the share stops.
 
@@ -19,7 +15,7 @@ Usage: tests/check.sh --no-app remote_line.py
 import json, os, subprocess, sys, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(__file__))
-from apps import App, Term, kill_terms, seams
+from apps import App, seams
 from harness import check, finish, probe_eval, wait_for, xdo
 
 probe_path, out_dir = sys.argv[1], sys.argv[2]
@@ -162,73 +158,6 @@ if check(row is not None, "the first chat is in the left list"):
     back = until("return !!document.querySelector('[data-remote-line]');", 8)
     check(back and shown_chat() == chat_a, "going back to it shows the line again")
 
-# -- The terminal shows the same share, and either app turns it off --
-term = Term(args=("-s", chat_a), env=SEAMS)
-# A terminal that quits leaves its last screen (and any crash) to read.
-subprocess.run(["tmux", "-L", "crushtest", "set-option", "-t", "tui", "remain-on-exit", "on"], capture_output=True)
-
-
-def term_shot(name):
-    with open(os.path.join(out_dir, f"term-{name}.txt"), "w") as f:
-        f.write(term.text())
-
-
-def wait_screen(timeout):
-    """The terminal app's first screen, or "" when it never draws."""
-    end = time.time() + timeout
-    while time.time() < end:
-        text = term.text()
-        if text.strip():
-            return text
-        time.sleep(0.2)
-    return ""
-
-
-check(bool(wait_screen(30)), "the terminal app starts on that chat")
-# Its status line names the share once it has read it; a wait, not a check
-# (the dialog below is the check that it sees the desktop's share).
-term.wait_text("REMOTE", 30)
-
-
-def terminal_remote():
-    term.keys("C-p")
-    term.wait_text("Commands", 5)
-    term.keys("-l", "Remote Control")
-    term.wait_text("Remote Control", 5)
-    term.keys("Enter")
-
-
-terminal_remote()
-dialog = term.wait_text("Turn off", 10)
-term_shot("dialog")
-check(dialog is not None, "the terminal's Remote Control opens on that chat's share")
-term.keys("Left")
-time.sleep(0.3)
-term_shot("left")
-term.keys("Enter")
-time.sleep(0.3)
-term_shot("off")
-off = until("return !document.querySelector('[data-remote-line]');", 8)
-check(off, "turned off in the terminal, the desktop's line goes away")
-end = time.time() + 10
-while port is not None and time.time() < end and not share_names(port).startswith("no share"):
-    time.sleep(0.2)
-term_shot("after")
-dead = subprocess.run(["tmux", "-L", "crushtest", "display-message", "-p", "-t", "tui", "#{pane_dead} #{pane_dead_status}"], capture_output=True, text=True).stdout.strip()
-alive = dead.startswith("0")
-if not alive:
-    subprocess.run(f"find /tmp/home -name '*.log' -mmin -10 -exec cp --backup=numbered {{}} {out_dir}/ \\;", shell=True)
-    with open(os.path.join(out_dir, "term-dead.txt"), "w") as f:
-        f.write(dead + "\n" + subprocess.run(["tmux", "-L", "crushtest", "capture-pane", "-p", "-S", "-200", "-t", "tui"], capture_output=True, text=True).stdout)
-check(alive, f"the terminal keeps running (terminal running: {alive})")
-check(port is not None and share_names(port).startswith("no share"), f"and the share stops ({share_names(port) if port else None})")
-
-terminal_remote()
-back = until("return !!document.querySelector('[data-remote-line]');", 15)
-check(back, "turned on again in the terminal, the desktop's line comes back")
-term.wait_text("Keep on", 10)
-term.keys("Escape")
-
 # -- Off from its sheet --
 line = rect("[data-remote-line]")
 if check(line is not None, "the line is there to click"):
@@ -239,12 +168,10 @@ if check(line is not None, "the line is there to click"):
     key("t")
     off = until("return !document.querySelector('[data-remote-line]');", 6)
     check(off, "Turn off takes the line away")
-    # The terminal's start may have taken another port.
+    # A share started earlier may have taken another port.
     end = time.time() + 10
     while time.time() < end and not all(share_names(p).startswith("no share") for p in range(7373, 7377)):
         time.sleep(0.2)
     check(all(share_names(p).startswith("no share") for p in range(7373, 7377)), "and no share is left")
-term.stop()
-kill_terms()
 app.stop()
 finish()

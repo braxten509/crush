@@ -1,6 +1,6 @@
 // CHAT-080 to CHAT-085: what a tool group's row says, against the terminal's
-// own answer file (internal/ui/chat/testdata/TestToolGroupHeaderStates.golden
-// from toolgroup_header_test.go) and the cases of file_change_label_test.go,
+// own answer file (testdata/TestToolGroupHeaderStates.golden, from the removed
+// terminal UI's toolgroup_header_test.go) and the cases of file_change_label_test.go,
 // changes_exclusions_test.go and changes_transfers_test.go.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -81,7 +81,7 @@ function terminalText(row, status) {
 }
 
 function goldenRows() {
-  const raw = readFileSync(new URL("../../../../internal/ui/chat/testdata/TestToolGroupHeaderStates.golden", import.meta.url), "utf8");
+  const raw = readFileSync(new URL("./testdata/TestToolGroupHeaderStates.golden", import.meta.url), "utf8");
   const plain = raw.replace(/\x1b\[[0-9;:]*[A-Za-z]/g, "").replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
   const rows = new Map();
   for (const block of plain.split(/^(?==== )/m)) {

@@ -11,9 +11,6 @@ environment but leaves starting the app to App here.
 - second_project(): /tmp/home/proj2, made the way run-in-sandbox makes
   /tmp/home/proj (same template, same fake provider).
 - config(options, project): merges keys into the project's crush.json.
-- Term(name="tui", cwd="/tmp/home/proj", args=(), env={}): the terminal app in
-  the hidden tmux of the 3-4 design 6.4; .keys(), .text(), .sgr(),
-  .wait_text(), .stop(); kill_terms() ends tmux -L crushtest.
 - Bus(): a private session bus with tests/fakes/notify_catcher.py on it; .env
   gives DBUS_SESSION_BUS_ADDRESS; .notifications(); .stop().
 - focus_away(): a 10x10 GTK window that takes the focus; .close().
@@ -23,7 +20,7 @@ environment but leaves starting the app to App here.
   that names it (G-21 to G-24).
 
 Every stand-in call is recorded in /tmp/fake-cmd.jsonl unless the driver
-names another $FAKE_CMD_LOG; the apps and terminals started here inherit it."""
+names another $FAKE_CMD_LOG; the apps started here inherit it."""
 import itertools, json, os, shlex, subprocess, sys, time
 
 ROOT = os.environ.get("DESKTOP_ROOT") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -33,7 +30,6 @@ PROBE = "/tmp/probe.json"
 SEAMS = "/tmp/crushtest-seams.json"
 BUS = "/tmp/crushtest-bus"
 NOTIFICATIONS = "/tmp/crushtest-notifications.jsonl"
-TMUX = ["tmux", "-L", "crushtest"]
 
 os.environ.setdefault("FAKE_CMD_LOG", "/tmp/fake-cmd.jsonl")
 
@@ -159,43 +155,6 @@ def config(options, project=PROJ):
     with open(path, "w") as f:
         json.dump(data, f, indent=2)
     return data
-
-
-class Term:
-    def __init__(self, name="tui", cwd=PROJ, args=(), env=None):
-        self.name = name
-        crush = os.environ.get("DESKTOP_CRUSH") or os.path.join(ROOT, "tests", "out", "bin", "crush")
-        sets = [f"{k}={v}" for k, v in (env or {}).items()]
-        command = shlex.join(["env", "CRUSH_CLIENT_SERVER=1", *sets, crush, "--cwd", cwd, *args])
-        subprocess.run([*TMUX, "-f", "/dev/null", "new-session", "-d", "-s", name, "-x", "200", "-y", "50", command],
-                       check=True)
-
-    def keys(self, *keys):
-        subprocess.run([*TMUX, "send-keys", "-t", self.name, *keys], check=True)
-
-    def text(self):
-        r = subprocess.run([*TMUX, "capture-pane", "-p", "-t", self.name], capture_output=True, text=True)
-        return r.stdout if r.returncode == 0 else ""
-
-    def sgr(self):
-        r = subprocess.run([*TMUX, "capture-pane", "-p", "-e", "-t", self.name], capture_output=True, text=True)
-        return r.stdout if r.returncode == 0 else ""
-
-    def wait_text(self, text, timeout=10):
-        end = time.time() + timeout
-        while time.time() < end:
-            screen = self.text()
-            if text in screen:
-                return screen
-            time.sleep(0.2)
-        return None
-
-    def stop(self):
-        subprocess.run([*TMUX, "kill-session", "-t", self.name], capture_output=True)
-
-
-def kill_terms():
-    subprocess.run([*TMUX, "kill-server"], capture_output=True)
 
 
 class Bus:

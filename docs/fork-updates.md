@@ -57,7 +57,7 @@ CI repeatedly exercises watcher shutdown in addition to the full test suite.
 The Linux amd64 syscall tracer is still required for reviewing arbitrary writes
 made by external shell processes. The test for that feature is explicitly
 skipped on other platforms; this does not add equivalent macOS tracing.
-`/remote` offers guided Tailscale setup on macOS and Linux. Linux uses the local
+Remote control in Crush Desktop offers guided Tailscale setup on macOS and Linux. Linux uses the local
 Tailscale service socket; macOS uses the official CLI, including the copy inside
 Tailscale.app when it is not on PATH. Both paths verify the caller's Tailscale
 account before serving the existing Pocket Agents protocol. Setup never
@@ -73,25 +73,15 @@ OpenRC; other service managers need a manual service start. The macOS installer
 may require administrator approval, approval of its system extension, and a
 restart as directed by Tailscale. These OS prompts cannot be approved by Crush.
 
-The separate `crush remote launcher` feature still defaults to Konsole; opening
-new windows from the phone on other desktops requires `CRUSH_LAUNCH_COMMAND`.
-Guided `/remote` setup shares an already-running window and does not install
-that launcher service.
+The separate `crush remote launcher` service opens Crush Desktop on a new chat
+in the home folder when the phone asks. It finds the app as `crush-desktop` on
+PATH, in `~/.local/bin`, or (macOS) in `/Applications` or `~/Applications`.
+Guided Remote control setup shares the shown chat and does not install that
+launcher service.
 
-The session list runs each session in a hidden terminal on macOS and Linux and
-draws it through Charm's terminal emulator. Inside it, sessions use ordinary
-keyboard input: the emulator does not support the Kitty keyboard protocol, so
-Shift+Enter is sent as Ctrl+J (Crush's other new-line key), typed characters
-are sent as text (so Shift, Caps Lock and other keyboard layouts work), shortcuts that
-need that protocol fall back to their alternatives. When the real terminal
-shows Kitty graphics, the list says so to each session, tells it the
-character size in pixels, and passes its pictures on: question-form pictures
-are put in the session's part of the screen, taken down while another
-session or one of the list's boxes is shown, and put back after. Other
-terminals show pictures as colored characters. Copying
-and window-focus changes are passed through, so clipboard copies and
-finished-work notifications still work. Closing a session asks its Crush to
-exit and kills what is left in its terminal after five seconds.
+There is no terminal interface: `crush` without a command opens Crush Desktop,
+which runs the engine (`crush engine`). The self-updater's merge keeps
+upstream's terminal UI deleted (see `internal/selfupdate`).
 
 CPU affinity and detached-process cleanup remain
 platform-specific. Native Windows support is outside this validation scope.

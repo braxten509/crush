@@ -1,8 +1,8 @@
 // Package noninteractive holds the parts of a `crush run` turn that are
 // shared by the in-process app and the client/server mode: resolving the
 // --model flags, restoring a continued session's model, applying reasoning
-// effort and fast mode, and driving the spinner and terminal progress bar
-// around the mode-specific output stream.
+// effort and fast mode, and driving the terminal progress bar around the
+// mode-specific output stream.
 package noninteractive
 
 import (

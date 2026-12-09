@@ -51,7 +51,7 @@ type hub struct {
 	// before the hub runs; afterwards only setLaunch changes it, under mu.
 	launch string
 	wake   chan struct{}
-	// changes tells the TUI the phone list changed.
+	// changes tells the app the phone list changed.
 	changes chan struct{}
 
 	mu       sync.Mutex

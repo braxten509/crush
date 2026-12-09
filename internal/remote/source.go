@@ -17,7 +17,7 @@ import (
 )
 
 // Source is everything the server reads from and asks of the running
-// workspace, besides the TUI actions.
+// workspace, besides the app's actions.
 type Source interface {
 	Events(ctx context.Context) <-chan pubsub.Event[tea.Msg]
 	ListMessages(ctx context.Context, sessionID string) ([]message.Message, error)
@@ -52,7 +52,7 @@ type Source interface {
 	CanBackground(kind catwalk.Type) bool
 }
 
-// NewSource wraps an in-process workspace. /remote works only in-process:
+// NewSource wraps an in-process workspace. Sharing works only in-process:
 // sub-agents, questions from `crush ask` and Ctrl+B live there.
 func NewSource(ws *workspace.AppWorkspace) Source {
 	return appSource{ws}

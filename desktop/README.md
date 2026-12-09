@@ -1,7 +1,8 @@
 # Crush Desktop
 
 A desktop app for Crush (Electron + Svelte + Vite, with a Rust helper
-program), for Linux and Mac. It shares chats with the terminal app. The plan is in [PLAN.md](PLAN.md), the
+program), for Linux and Mac. It is Crush's only app: the terminal interface was removed, and
+`crush` without a command opens this app. The plan is in [PLAN.md](PLAN.md), the
 feature checklist in [CHECKLIST.md](CHECKLIST.md), the design system in
 [DESIGN.md](DESIGN.md), and the product record the design tools read in
 [PRODUCT.md](PRODUCT.md). Steps that were skipped or left open are listed in
@@ -40,8 +41,8 @@ talks to Electron in JSON lines over its stdin and stdout (the messages are
 listed in `src-tauri/src/host.rs`, the page's commands in `dispatch.rs`). The
 page still imports `@tauri-apps/api/*`; `vite.config.js` points those names at
 `src/lib/bridge/`. The app runs the `crush` found on the login shell's PATH
-(or the `crush_path` setting), and shares each project's engine with terminal
-windows of the same `crush`.
+(or the `crush_path` setting) as each project's engine (`crush engine`), which
+`crush run` shares too.
 
 `install.sh` puts Electron and the app in `~/.local/lib/crush-desktop/app/`
 (`electron/stage.sh` copies the app's own files into `resources/app/`) and a

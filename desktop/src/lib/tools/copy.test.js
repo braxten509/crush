@@ -1,12 +1,12 @@
 // CHAT-044, CHAT-056: the copy text of every tool kind, against the terminal's
-// own answer file (internal/ui/chat/testdata/TestToolMessageItemRegistry.golden,
-// made by tool_registry_test.go), plus the shell copy.
+// own answer file (testdata/TestToolMessageItemRegistry.golden, made by the
+// removed terminal UI's tool_registry_test.go), plus the shell copy.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { copyName, copyParams, shellCopyText, toolCopyText } from "./copy.js";
 import { toolStatus } from "./status.js";
 
-const GOLDEN = new URL("../../../../internal/ui/chat/testdata/TestToolMessageItemRegistry.golden", import.meta.url);
+const GOLDEN = new URL("./testdata/TestToolMessageItemRegistry.golden", import.meta.url);
 
 // The golden's blocks: "=== name input state (*chat.Type)\n<copy>\n\n".
 function goldenCases() {

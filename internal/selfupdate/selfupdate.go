@@ -340,6 +340,7 @@ func installedBinary() (string, error) {
 func ReviewPrompt(tag string, clashes []string, review string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "This checkout is a fork of Crush with many features of its own. Upstream released %s. Check upstream's changes BEFORE merging them, and bring in only the ones that benefit the fork. Never drop a fork feature.\n\n", tag)
+	b.WriteString(noTerminalInterface)
 	if len(clashes) > 0 {
 		fmt.Fprintf(&b, "First: a merge is already in progress, with clashes in: %s. If `git rev-parse MERGE_HEAD` is not %s, it is the sync with the fork's published changes: resolve it so both sides survive, `git add` the files and `git commit --no-edit`. If it is %s itself, an earlier review was interrupted: read %s if it exists and carry on from step 3.\n\n", strings.Join(clashes, ", "), tag, tag, review)
 	}
@@ -361,6 +362,7 @@ func ReviewPrompt(tag string, clashes []string, review string) string {
 func FixPrompt(tag string, clashes []string, failure string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "This checkout is a fork of Crush. It is being updated to upstream's stable release %s so the fork gets upstream's changes while keeping every fork feature.\n\n", tag)
+	b.WriteString(noTerminalInterface)
 	if len(clashes) > 0 {
 		fmt.Fprintf(&b, "The update to %s stopped with a merge in progress and clashes in: %s.\n\n", tag, strings.Join(clashes, ", "))
 		b.WriteString("1. Resolve every clash so both the fork's behavior and upstream's change survive. Read both sides and the surrounding code; never drop a fork feature. Then `git add` the files and `git commit --no-edit` to finish the merge.\n")
@@ -372,6 +374,10 @@ func FixPrompt(tag string, clashes []string, failure string) string {
 	b.WriteString(promptRules)
 	return b.String()
 }
+
+// noTerminalInterface tells the merging agent that the fork removed
+// upstream's terminal interface on purpose.
+const noTerminalInterface = "The fork has no terminal interface: Crush Desktop is its only app, and `crush` without a command opens it. Upstream's terminal UI (internal/ui, except internal/ui/styles, internal/ui/diffview and internal/ui/xchroma, which the engine's themes use) and the code that starts it were deleted on purpose. When upstream changes a file the fork deleted, keep it deleted (`git rm` it while resolving); bring a change's effect into the engine or Crush Desktop only when the fork needs it.\n\n"
 
 const promptRules = "Never discard work, reset, rebase, force-push or rewrite history, and leave the working tree clean. Do not install or push: Crush asks the user once you are done. End with a short, plain summary of what you changed."
 

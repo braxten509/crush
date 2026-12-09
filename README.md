@@ -27,61 +27,48 @@ updater requirements, and current platform limits. The upstream badges and
 package-manager installation instructions in this README refer to Charm's
 distribution.
 
-### Several sessions in one terminal
+### Crush Desktop is the app
 
-Plain `crush` opens a session list on the left. Each session is a separate
-Crush with its own chat, model, folder, running work and questions; the list
-shows the chosen one beside it, and the others keep working. Every Crush
-feature works inside a session, including `/remote`, so Pocket Agents sees
-each session as it would a separate terminal window.
+This fork has no terminal interface. Its app is **Crush Desktop** (Electron,
+for macOS and Linux; see [desktop/README.md](desktop/README.md)), and the
+`crush` program is the engine it runs plus the tools around it. `crush`
+without a command opens Crush Desktop in the current folder; `--cwd`,
+`--session` and `--continue` are passed on to it. Install both on a Mac with
+`desktop/install-mac.sh`; on Linux, build with `desktop/tests/build.sh` and
+install with `desktop/install.sh`.
 
-| Action | How |
-|---|---|
-| New session | Click **+** at the top of the list, or press **Alt+N** |
-| Switch | Click a session, or press **Alt+1** to **Alt+9** |
-| Shrink the list to a strip, or open it again | **Alt+S**, or click **‹** / **›** |
-| Close a session | **Alt+W**, or click the **×** on its row |
-
-A new session first asks for its folder. The box starts at the shown
-session's folder; type a path (`~` is your home folder, a relative path starts
-from the shown folder) and matching folders show below it, with the folders
-you used Crush in lately under **Recent**. Arrows or a click pick a folder, Tab
-goes into it, Enter starts the session there and Esc cancels. Hidden folders
-show once you type the dot.
-
-Closing always asks first. It ends only that session; the chat stays saved and
-can be reopened with `crush --session` or the session picker. Closing the last
-session, or quitting it from inside, quits Crush. Each session shows a mark
-and its title, then its folder's name. The marks, in the list and the strip
-alike: ● working, ! needs you,
-✓ finished while hidden, ○ ready. Crush
-remembers whether the list was open, in `~/.local/state/crush/session-list.json`
-(or under `$XDG_STATE_HOME`). Terminals narrower than 80 columns show the
-strip.
-
-Each session is a full Crush process, so memory use grows with every open
-session. `crush --single` shows one session without the list, as before.
-Windows opened by the Pocket Agents launcher stay single sessions.
+The other commands stay: `crush run` answers one prompt without the app (the
+updater uses it), the agents in a chat use `crush ask`, `crush bg`,
+`crush spawn` and `crush secure-entry`, and Crush Desktop uses `crush engine`,
+`crush models`, `crush remote`, `crush self-update`, `crush dirs` and
+`crush stats`.
 
 ### Pocket Agents remote setup
 
 Remote access uses **Pocket Agents over private Tailscale connections**. There
 is no web client, Cloudflare connection, or public Funnel endpoint.
 
-Run `/remote` in Crush on macOS or Linux. If Tailscale is ready, the current
-window is shared immediately. Otherwise, Crush offers the next setup step:
-install Tailscale, start it, sign in using a link and QR code, or approve the
-computer. Installation and connection changes happen only after you select
-the corresponding button. Passwords are entered directly into system prompts.
-Crush checks again automatically and starts sharing once Tailscale is ready.
-Cancel closes setup without starting a share; it does not uninstall Tailscale
-or undo an installation or login you already completed.
+In Crush Desktop, choose **Remote control** in the command palette (Ctrl+P, or
+`/` in an empty typing box). If Tailscale is ready, the shown chat is shared
+immediately; a **Remote** line under the typing box then shows the share.
+Otherwise, Crush offers the next setup step: install Tailscale, start it, sign
+in using a link and QR code, or approve the computer. Installation and
+connection changes happen only after you select the corresponding button.
+Passwords are entered directly into system prompts. Crush checks again
+automatically and starts sharing once Tailscale is ready. Cancel closes setup
+without starting a share; it does not uninstall Tailscale or undo an
+installation or login you already completed.
 
 Use the same Tailscale account in Pocket Agents and on the computer, then open
 Pocket Agents' **PC** tab. Only devices belonging to that account are accepted;
 Tailscale network rules and Crush's existing tool permissions still apply.
 Computers signed in using device tags rather than a personal account are not
-supported. The computer must be awake, connected, and running Crush.
+supported. The computer must be awake, connected, and running Crush Desktop.
+
+To let the phone open Crush Desktop when no chat is shared, set a password in
+Crush Desktop's settings (**Phone**) or with `crush remote password`, and run
+`crush remote launcher` as an always-on service. Each launch from the phone
+opens a new chat in your home folder, shared with the phone.
 
 Linux installation uses Tailscale's official distribution-aware installer;
 starting an existing service supports systemd and OpenRC. macOS installation
@@ -89,7 +76,7 @@ uses Tailscale's official signed package, checked by Gatekeeper, and opens the
 app for any macOS permission prompts. Existing installations are reused.
 Setup does not reset DNS, routes, firewall settings, or your Tailscale account.
 The same actions are available as `crush remote setup install`, `start`, or
-`connect` for terminal troubleshooting. See [platform limits](docs/fork-updates.md#platform-checks-and-limits).
+`connect` for troubleshooting. See [platform limits](docs/fork-updates.md#platform-checks-and-limits).
 
 ### Remaining design decisions
 
@@ -115,6 +102,14 @@ does not make an asleep computer available; always-on remote work needs an awake
 Resolve file-review guarantees and job lifetime first, since they shape remote
 session behavior. Terminal-launch adapters, macOS process discovery and cleanup,
 and platform regression tests can then be implemented within this same repository.
+
+## Upstream documentation
+
+The rest of this README is upstream Charm Crush's documentation. This fork has
+no terminal interface, so what it says about the terminal app (keys, the
+terminal's notifications, themes and layout) applies to Crush Desktop instead,
+or not at all; configuration, providers, MCP servers and the other settings
+still apply.
 
 ## Features
 

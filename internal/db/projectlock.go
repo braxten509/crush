@@ -19,16 +19,17 @@ type ProjectLockMode int
 const (
 	// ProjectLockEngine is exclusive, held for the engine's whole life.
 	ProjectLockEngine ProjectLockMode = iota
-	// ProjectLockAlone is shared, held by a terminal window that works
-	// alone. Lone windows coexist; they and the engine exclude each other.
+	// ProjectLockAlone is shared, held by a crush process that works alone
+	// (`crush run` with the engine option set to alone). Lone processes
+	// coexist; they and the engine exclude each other.
 	ProjectLockAlone
 )
 
 // The messages a refused [LockProject] reports, exactly as each side shows
 // them. The %d is the PID from the lock file's owner info.
 const (
-	MsgEngineHoldsProject      = "This project is open in the Crush engine (PID %d) that the desktop app and shared terminal windows use, so Crush can't also work alone here. Close those windows, then try again."
-	MsgLoneWindowHoldsProject  = "This project is open in a Crush terminal window that works alone, so the shared engine can't start. Close that window, then try again."
+	MsgEngineHoldsProject      = "This project is open in the Crush engine (PID %d) that Crush Desktop uses, so Crush can't also work alone here. Close its Crush Desktop windows, then try again."
+	MsgLoneWindowHoldsProject  = "This project is in use by a Crush process that works alone (crush run with the engine option set to alone), so the shared engine can't start. Wait for it to finish, then try again."
 	MsgOtherEngineHoldsProject = "This project is already open in another Crush engine (PID %d). Close its windows, or wait a minute, then try again."
 )
 

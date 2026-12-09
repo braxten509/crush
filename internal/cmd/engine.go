@@ -100,7 +100,7 @@ func init() {
 var engineCmd = &cobra.Command{
 	Use:   "engine",
 	Short: "Find, start or list the Crush engine of a project",
-	Long: "The Crush engine runs a project's chats for the desktop app and for shared terminal windows. " +
+	Long: "The Crush engine runs a project's chats for Crush Desktop and crush run. " +
 		"Each command prints one JSON value on stdout.",
 }
 

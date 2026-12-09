@@ -14,16 +14,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/desktopapp"
 	"golang.org/x/crypto/bcrypt"
 )
 
-// The launcher lets the owner's phone open a new Crush window on this
-// computer, in the home folder, already shared with the phone. It runs as
+// The launcher lets the owner's phone open Crush Desktop on this computer,
+// on a new chat in the home folder, already shared with the phone. It runs as
 // an always-on service (`crush remote launcher`) on the tailnet address
 // only, answers only the owner's own Tailscale devices, and starts a window
 // only for the password set with `crush remote password`, which is kept as
@@ -43,17 +42,6 @@ const (
 	maxWrongTries  = 5
 	lockout        = time.Minute
 )
-
-var launchID atomic.Value
-
-// SetLaunchID records the launch id this window was started with.
-func SetLaunchID(id string) { launchID.Store(id) }
-
-// LaunchID is the launch id this window was started with, if any.
-func LaunchID() string {
-	id, _ := launchID.Load().(string)
-	return id
-}
 
 // SetPassword stores the launcher password's hash in file (owner-only).
 func SetPassword(file, password string) error {
@@ -75,45 +63,19 @@ func SetPassword(file, password string) error {
 }
 
 // LaunchCommand builds the command that opens the new window; id goes to it
-// in LaunchEnv. The default opens Konsole in the home folder running this
-// Crush; CRUSH_LAUNCH_COMMAND (a shell command line) replaces it.
+// in LaunchEnv.
 type LaunchCommand func(id string) (*exec.Cmd, error)
 
-// Launch targets, the values of options.remote_launch_target (G-17).
-const (
-	LaunchTargetTerminal = "terminal"
-	LaunchTargetDesktop  = "desktop"
-)
-
-// DesktopAppCommand is the desktop app's command.
-const DesktopAppCommand = "crush-desktop"
-
-// DefaultLaunchCommand opens a Konsole window running crush in home, or,
-// when target (asked at each launch; nil means the terminal) says
-// "desktop", the desktop app on home.
-func DefaultLaunchCommand(crush, home string, target func() string) LaunchCommand {
+// DefaultLaunchCommand opens Crush Desktop on a new chat in home
+// (crush-desktop --project HOME --new-chat), which the app shares with the
+// phone that asked for it.
+func DefaultLaunchCommand(home string) LaunchCommand {
 	return func(id string) (*exec.Cmd, error) {
-		var cmd *exec.Cmd
-		if target != nil && target() == LaunchTargetDesktop {
-			desktop, err := exec.LookPath(DesktopAppCommand)
-			if err != nil {
-				return nil, errors.New("The Crush desktop app isn't installed on this computer")
-			}
-			cmd = exec.Command(desktop, "--project", home)
-		} else if line := strings.TrimSpace(os.Getenv("CRUSH_LAUNCH_COMMAND")); line != "" {
-			cmd = exec.Command("sh", "-c", line)
-		} else {
-			konsole, err := exec.LookPath("konsole")
-			if err != nil {
-				return nil, errors.New("Konsole isn't installed on this computer")
-			}
-			// --separate: a new Konsole process, so the window gets this
-			// environment rather than the running Konsole's.
-			cmd = exec.Command(konsole, "--separate", "--workdir", home, "-e", crush)
+		cmd, err := desktopapp.Cmd(home, []string{LaunchEnv + "=" + id}, "--project", home, "--new-chat")
+		if errors.Is(err, desktopapp.ErrNotInstalled) {
+			return nil, errors.New("Crush Desktop isn't installed on this computer")
 		}
-		cmd.Dir = home
-		cmd.Env = append(os.Environ(), LaunchEnv+"="+id, "CRUSH_EXE="+crush)
-		return cmd, nil
+		return cmd, err
 	}
 }
 

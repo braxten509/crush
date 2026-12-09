@@ -1,10 +1,6 @@
 package config
 
-import (
-	"fmt"
-
-	"charm.land/catwalk/v3/pkg/catwalk"
-)
+import "charm.land/catwalk/v3/pkg/catwalk"
 
 // NativeCompaction identifies agents that own their conversation's context.
 // An unavailable budget report must not enable a competing Crush compactor.
@@ -38,12 +34,4 @@ func (m *Options) GetAutoCompactTokenLimit() int64 {
 		return m.AutoCompactTokenLimit
 	}
 	return DefaultAutoCompactTokenLimit
-}
-
-// ValidateAutoCompactTokenLimit checks a user-entered threshold.
-func ValidateAutoCompactTokenLimit(tokens int64) error {
-	if tokens < 1000 {
-		return fmt.Errorf("Enter at least 1,000 tokens")
-	}
-	return nil
 }

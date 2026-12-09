@@ -31,7 +31,7 @@ func TestRunStream_ToolUseDoesNotTerminate(t *testing.T) {
 			proto.Finish{Reason: proto.FinishReasonToolUse, Time: time.Now().Unix()},
 		},
 	}
-	done, err := s.handle(pubsub.Event[proto.Message]{Payload: toolUse}, nil)
+	done, err := s.handle(pubsub.Event[proto.Message]{Payload: toolUse})
 	require.NoError(t, err)
 	require.False(t, done, "tool_use finish must NOT terminate the run loop")
 }
@@ -54,7 +54,7 @@ func TestRunStream_RunCompleteExits(t *testing.T) {
 			proto.TextContent{Text: ""},
 			proto.Finish{Reason: proto.FinishReasonToolUse},
 		},
-	}}, nil)
+	}})
 	require.NoError(t, err)
 	require.False(t, done)
 
@@ -65,7 +65,7 @@ func TestRunStream_RunCompleteExits(t *testing.T) {
 			proto.TextContent{Text: "VERDICT: APPROVED"},
 			proto.Finish{Reason: proto.FinishReasonEndTurn},
 		},
-	}}, nil)
+	}})
 	require.NoError(t, err)
 	require.False(t, done, "message finish (even end_turn) must not exit; RunComplete is the only terminal signal")
 
@@ -74,7 +74,7 @@ func TestRunStream_RunCompleteExits(t *testing.T) {
 		SessionID: "S",
 		MessageID: "m2",
 		Text:      "VERDICT: APPROVED",
-	}}, nil)
+	}})
 	require.NoError(t, err)
 	require.True(t, done)
 	require.Equal(t, "VERDICT: APPROVED", buf.String())
@@ -96,7 +96,7 @@ func TestRunStream_ReconcilesOnOutOfOrderRunComplete(t *testing.T) {
 		SessionID: "S",
 		MessageID: "m2",
 		Text:      "VERDICT: APPROVED",
-	}}, nil)
+	}})
 	require.NoError(t, err)
 	require.True(t, done)
 	require.Equal(t, "VERDICT: APPROVED", buf.String(),
@@ -116,14 +116,14 @@ func TestRunStream_ReconcilesPartialStream(t *testing.T) {
 	_, err := s.handle(pubsub.Event[proto.Message]{Payload: proto.Message{
 		ID: "m2", SessionID: "S", Role: proto.Assistant,
 		Parts: []proto.ContentPart{proto.TextContent{Text: "VERDICT: "}},
-	}}, nil)
+	}})
 	require.NoError(t, err)
 
 	_, err = s.handle(pubsub.Event[proto.RunComplete]{Payload: proto.RunComplete{
 		SessionID: "S",
 		MessageID: "m2",
 		Text:      "VERDICT: APPROVED",
-	}}, nil)
+	}})
 	require.NoError(t, err)
 	require.Equal(t, "VERDICT: APPROVED", buf.String())
 }
@@ -140,7 +140,7 @@ func TestRunStream_IgnoresOtherSessions(t *testing.T) {
 		SessionID: "OTHER",
 		MessageID: "x",
 		Text:      "noise",
-	}}, nil)
+	}})
 	require.NoError(t, err)
 	require.False(t, done)
 }
@@ -155,7 +155,7 @@ func TestRunStream_ErrorRunComplete(t *testing.T) {
 	done, err := s.handle(pubsub.Event[proto.RunComplete]{Payload: proto.RunComplete{
 		SessionID: "S",
 		Error:     "model temporarily unavailable",
-	}}, nil)
+	}})
 	require.True(t, done)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "model temporarily unavailable")
@@ -172,7 +172,7 @@ func TestRunStream_CancelledRunCompleteIsClean(t *testing.T) {
 		SessionID: "S",
 		Error:     "context canceled",
 		Cancelled: true,
-	}}, nil)
+	}})
 	require.True(t, done)
 	require.NoError(t, err)
 }
@@ -192,28 +192,10 @@ func TestRunStream_LeadingWhitespaceTrimmedOnce(t *testing.T) {
 		SessionID: "S",
 		MessageID: "m2",
 		Text:      "  \tactual output",
-	}}, nil)
+	}})
 	require.NoError(t, err)
 	require.True(t, done)
 	require.Equal(t, "actual output", buf.String())
-}
-
-// TestRunStream_StopSpinnerInvokedOnFirstOutput verifies the
-// spinner is stopped exactly when meaningful output starts (either
-// a streamed assistant message or the reconciliation tail). This
-// matches the prior behaviour and prevents the spinner from
-// painting over the final response on TTYs.
-func TestRunStream_StopSpinnerInvokedOnFirstOutput(t *testing.T) {
-	t.Parallel()
-
-	calls := 0
-	stop := func() { calls++ }
-	s := &runStream{sessionID: "S", out: &bytes.Buffer{}, read: map[string]int{}}
-	_, _ = s.handle(pubsub.Event[proto.Message]{Payload: proto.Message{
-		ID: "m1", SessionID: "S", Role: proto.Assistant,
-		Parts: []proto.ContentPart{proto.TextContent{Text: "hi"}},
-	}}, stop)
-	require.GreaterOrEqual(t, calls, 1, "spinner must stop once stdout has content")
 }
 
 // TestRunStream_RunIDFiltersForeignTurns covers the busy-session
@@ -244,7 +226,7 @@ func TestRunStream_RunIDFiltersForeignTurns(t *testing.T) {
 		SessionID: sessionID,
 		Role:      proto.Assistant,
 		Parts:     []proto.ContentPart{proto.TextContent{Text: "noise from another turn"}},
-	}}, nil)
+	}})
 	require.NoError(t, err)
 	require.False(t, done,
 		"foreign message on same session must not terminate our run")
@@ -257,7 +239,7 @@ func TestRunStream_RunIDFiltersForeignTurns(t *testing.T) {
 		RunID:     otherRun,
 		MessageID: "other-msg",
 		Text:      "noise from another turn",
-	}}, nil)
+	}})
 	require.NoError(t, err)
 	require.False(t, done,
 		"foreign RunComplete on same session must not terminate our run")
@@ -270,7 +252,7 @@ func TestRunStream_RunIDFiltersForeignTurns(t *testing.T) {
 		RunID:     myRun,
 		MessageID: "my-msg",
 		Text:      "OK",
-	}}, nil)
+	}})
 	require.NoError(t, err)
 	require.True(t, done, "matching RunID must terminate the stream")
 	require.Equal(t, "OK", buf.String())
@@ -292,7 +274,7 @@ func TestRunStream_RunIDSuppressesLiveMessagesAndPrintsRunComplete(t *testing.T)
 		SessionID: "S",
 		Role:      proto.Assistant,
 		Parts:     []proto.ContentPart{proto.TextContent{Text: "streamed prefix"}},
-	}}, nil)
+	}})
 	require.NoError(t, err)
 	require.False(t, done)
 	require.Empty(t, buf.String())
@@ -302,7 +284,7 @@ func TestRunStream_RunIDSuppressesLiveMessagesAndPrintsRunComplete(t *testing.T)
 		RunID:     "run-mine",
 		MessageID: "my-msg",
 		Text:      "streamed prefix final",
-	}}, nil)
+	}})
 	require.NoError(t, err)
 	require.True(t, done)
 	require.Equal(t, "streamed prefix final", buf.String())
@@ -324,7 +306,7 @@ func TestRunStream_AgentErrorRunIDFiltersForeign(t *testing.T) {
 		SessionID: "S",
 		RunID:     "run-other",
 		Error:     errors.New("foreign boom"),
-	}}, nil)
+	}})
 	require.NoError(t, err, "foreign RunID error must not abort our run")
 	require.False(t, done)
 
@@ -334,7 +316,7 @@ func TestRunStream_AgentErrorRunIDFiltersForeign(t *testing.T) {
 		SessionID: "other",
 		RunID:     "run-other",
 		Error:     errors.New("foreign boom"),
-	}}, nil)
+	}})
 	require.NoError(t, err, "foreign RunID error must not abort our run")
 	require.False(t, done)
 
@@ -343,7 +325,7 @@ func TestRunStream_AgentErrorRunIDFiltersForeign(t *testing.T) {
 		Type:  proto.AgentEventTypeError,
 		RunID: "run-other",
 		Error: errors.New("foreign boom"),
-	}}, nil)
+	}})
 	require.NoError(t, err, "foreign RunID error must not abort our run")
 	require.False(t, done)
 
@@ -353,7 +335,7 @@ func TestRunStream_AgentErrorRunIDFiltersForeign(t *testing.T) {
 		SessionID: "S",
 		RunID:     "run-mine",
 		Error:     errors.New("my boom"),
-	}}, nil)
+	}})
 	require.Error(t, err, "matching RunID error must be fatal")
 	require.True(t, done)
 }
@@ -373,7 +355,7 @@ func TestRunStream_AgentErrorNoRunIDFiltersBySession(t *testing.T) {
 		Type:      proto.AgentEventTypeError,
 		SessionID: "other",
 		Error:     errors.New("foreign boom"),
-	}}, nil)
+	}})
 	require.NoError(t, err, "error for another session must not abort our run")
 	require.False(t, done)
 
@@ -381,7 +363,7 @@ func TestRunStream_AgentErrorNoRunIDFiltersBySession(t *testing.T) {
 	done, err = s.handle(pubsub.Event[proto.AgentEvent]{Payload: proto.AgentEvent{
 		Type:  proto.AgentEventTypeError,
 		Error: errors.New("foreign boom"),
-	}}, nil)
+	}})
 	require.NoError(t, err, "error with no session must not abort our run")
 	require.False(t, done)
 
@@ -390,7 +372,7 @@ func TestRunStream_AgentErrorNoRunIDFiltersBySession(t *testing.T) {
 		Type:      proto.AgentEventTypeError,
 		SessionID: "S",
 		Error:     errors.New("my boom"),
-	}}, nil)
+	}})
 	require.Error(t, err, "error for our own session must be fatal")
 	require.True(t, done)
 }
@@ -410,7 +392,7 @@ func TestRunStream_NoRunIDFallsBackToSessionID(t *testing.T) {
 		SessionID: "S",
 		MessageID: "m2",
 		Text:      "DONE",
-	}}, nil)
+	}})
 	require.NoError(t, err)
 	require.True(t, done)
 	require.Equal(t, "DONE", buf.String())

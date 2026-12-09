@@ -9,17 +9,17 @@
 #                     fork's main branch.
 #   update.sh run     {"ok","commit","error","log"}: a fresh copy of that
 #                     branch in the cache (never the owner's checkout) is
-#                     built (the screens, the helper, the terminal crush);
+#                     built (the screens, the helper, crush);
 #                     only when every build passed are the app (install.sh,
-#                     while it runs) and the terminal crush (old one backed
+#                     while it runs) and crush, its engine (old one backed
 #                     up) installed. The app restarts itself afterwards.
 #
 # Settings (environment, for tests): CRUSH_UPDATE_REPO, CRUSH_UPDATE_BRANCH,
 # CRUSH_UPDATE_WORK (cache folder), CRUSH_UPDATE_LIB (app install folder),
 # CRUSH_UPDATE_APP (the Mac app bundle; default the one running this script),
-# CRUSH_UPDATE_BIN (app launcher), CRUSH_UPDATE_CRUSH (terminal crush to
+# CRUSH_UPDATE_BIN (app launcher), CRUSH_UPDATE_CRUSH (the crush to
 # replace), CRUSH_UPDATE_BACKUPS, CRUSH_UPDATE_PROVIDERS (the local
-# cli_providers.go the terminal crush is built with, when present),
+# cli_providers.go crush is built with, when present),
 # CRUSH_UPDATE_UPSTREAM (upstream Crush, whose release tags name the version).
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -114,7 +114,7 @@ run() {
   CARGO_TARGET_DIR="$WORK/target" nice -n 10 cargo build --release --manifest-path src-tauri/Cargo.toml >>"$LOG" 2>&1 || fail "building the helper failed"
   mkdir -p src-tauri/target/release
   cp "$WORK/target/release/crush-desktop-core" src-tauri/target/release/
-  echo "== terminal crush" >>"$LOG"
+  echo "== crush" >>"$LOG"
   local base version providers="$src/internal/config/cli_providers.go" copied=""
   if [ -f "$PROVIDERS" ] && ! cmp -s "$PROVIDERS" "$providers"; then
     cp "$providers" "$WORK/cli_providers.fork.go"
@@ -129,14 +129,14 @@ run() {
   if ! build_crush; then
     # The local cli_providers.go may not fit the fork's code (say, during an
     # unfinished merge in ~/dev/crush): build with the fork's own file.
-    [ -n "$copied" ] || fail "building the terminal crush failed"
-    echo "== terminal crush again, with the fork's own cli_providers.go" >>"$LOG"
+    [ -n "$copied" ] || fail "building crush failed"
+    echo "== crush again, with the fork's own cli_providers.go" >>"$LOG"
     cp "$WORK/cli_providers.fork.go" "$providers"
-    build_crush || fail "building the terminal crush failed"
+    build_crush || fail "building crush failed"
   fi
 
   # Every build passed: install the app (its old folder swapped out whole),
-  # then the terminal crush (backed up first).
+  # then crush (backed up first).
   echo "== install" >>"$LOG"
   CRUSH_DESKTOP_LIVE=1 CRUSH_DESKTOP_LIB="$LIB" CRUSH_DESKTOP_BIN="$BIN" CRUSH_DESKTOP_APP="$APP" CRUSH_DESKTOP_COMMIT="$commit" ./install.sh >>"$LOG" 2>&1 || fail "installing the app failed"
   local real old
@@ -147,9 +147,9 @@ run() {
   if [ -e "$real" ]; then
     old="$("$real" --version 2>/dev/null | awk '{print $3}')"
     mkdir -p "$BACKUPS"
-    cp -p "$real" "$BACKUPS/crush-${old:-unknown}.$(date +%Y%m%d%H%M%S)" >>"$LOG" 2>&1 || fail "could not back up the terminal crush"
+    cp -p "$real" "$BACKUPS/crush-${old:-unknown}.$(date +%Y%m%d%H%M%S)" >>"$LOG" 2>&1 || fail "could not back up crush"
   fi
-  cp "$WORK/crush" "$real.new" && mv "$real.new" "$real" || fail "could not install the terminal crush"
+  cp "$WORK/crush" "$real.new" && mv "$real.new" "$real" || fail "could not install crush"
   echo "{\"ok\":true,\"commit\":\"$commit\",\"version\":\"$version\",\"log\":\"$LOG\"}"
 }
 

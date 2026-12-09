@@ -1,13 +1,13 @@
-// Package remote shares the chat a Crush window shows with the Pocket
-// Agents phone app, like Claude Code's Remote Control. /remote starts a
-// small HTTP server in the window's process. It listens on the machine's
-// Tailscale address only and answers only devices of the same Tailscale
-// user. The phone gets the chat as a stream of Items (Server-Sent Events)
-// and acts on it with small JSON requests. Actions that the TUI itself
-// performs (sending, stopping, switching models...) are handed to the TUI
-// through Actions, so both sides stay in step exactly as if the user had
-// pressed the keys; answers to prompts and questions go straight to the
-// services, which the TUI already follows.
+// Package remote shares the chat a Crush Desktop window shows with the
+// Pocket Agents phone app, like Claude Code's Remote Control. Remote
+// control starts a small HTTP server in the project's engine. It listens on
+// the machine's Tailscale address only and answers only devices of the same
+// Tailscale user. The phone gets the chat as a stream of Items (Server-Sent
+// Events) and acts on it with small JSON requests. Actions that the app
+// itself performs (sending, stopping, switching models...) are handed to
+// the desktop window through Actions, so both sides stay in step exactly as
+// if the user had clicked; answers to prompts and questions go straight to
+// the services, which the app already follows.
 package remote
 
 import (
@@ -36,7 +36,7 @@ import (
 // ProtocolVersion is bumped on breaking changes to the phone protocol.
 const ProtocolVersion = 1
 
-// ActionKind is something the phone asks the TUI to do.
+// ActionKind is something the phone asks the app to do.
 type ActionKind int
 
 const (
@@ -55,7 +55,7 @@ const (
 	ActSummarize                    // /compact
 )
 
-// Action is a phone request for the TUI. The TUI must call Done exactly
+// Action is a phone request for the app. The app must call Done exactly
 // once with the outcome.
 type Action struct {
 	Kind        ActionKind
@@ -77,7 +77,7 @@ func (a *Action) Done(err error) {
 	}
 }
 
-// Presence is what the TUI tells the server about the window.
+// Presence is what the app tells the server about the window.
 type Presence struct {
 	// SessionID is the chat the window shows; empty on the start screen.
 	SessionID string
@@ -87,7 +87,7 @@ type Presence struct {
 	Plan bool
 }
 
-// Status is what the TUI shows about the share.
+// Status is what the app shows about the share.
 type Status struct {
 	Host   string
 	Addr   string
@@ -109,16 +109,11 @@ type Server struct {
 	done    chan struct{}
 }
 
-// StartContext shares the window. It fails when Tailscale isn't running
-// here; ctx lets a dismissed setup cancel discovery before sharing starts.
-// The share reports the window's launch id, [LaunchID].
-func StartContext(ctx context.Context, src Source) (*Server, error) {
-	return StartShare(ctx, src, LaunchID())
-}
-
-// StartShare is StartContext with the share's own launch id: the hub keeps
-// it and reports it as [Share.Launch]. A Crush engine runs one share per
-// app, each with the id of the window the launcher opened, if any.
+// StartShare shares a chat. It fails when Tailscale isn't running here;
+// ctx lets a dismissed setup cancel discovery before sharing starts. The
+// hub keeps launchID and reports it as [Share.Launch]: a Crush engine runs
+// one share per app, each with the id of the window the launcher opened, if
+// any.
 func StartShare(ctx context.Context, src Source, launchID string) (*Server, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -200,7 +195,7 @@ func (s *Server) Stop() {
 	<-s.done
 }
 
-// Actions delivers the phone's requests for the TUI.
+// Actions delivers the phone's requests for the app.
 func (s *Server) Actions() <-chan *Action { return s.actions }
 
 // PhonesChanged fires when a phone connects or disconnects.
@@ -216,7 +211,7 @@ func (s *Server) SetPresence(p Presence) { s.hub.setPresence(p) }
 // window the launcher asked to share again.
 func (s *Server) SetLaunch(id string) { s.hub.setLaunch(id) }
 
-// Status describes the share for the TUI.
+// Status describes the share for the app.
 func (s *Server) Status() Status {
 	return Status{Host: s.host, Addr: s.ln.Addr().String(), Phones: s.hub.phones()}
 }
@@ -566,7 +561,7 @@ func (s *Server) readRequest(w http.ResponseWriter, r *http.Request) (request, b
 	return req, true
 }
 
-// dispatch hands an action to the TUI and waits for its outcome.
+// dispatch hands an action to the app and waits for its outcome.
 func (s *Server) dispatch(w http.ResponseWriter, r *http.Request, a *Action) {
 	a.reply = make(chan error, 1)
 	select {

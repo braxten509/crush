@@ -91,7 +91,6 @@ def main():
     finally:
         if app:
             app.stop()
-        apps.kill_terms()
     finish()
 
 

@@ -87,7 +87,7 @@ fn run(app: &AppHandle, first: &str, second: &str) -> AppResult<PasswordSet> {
     let last = |text: &str| text.lines().map(str::trim).filter(|l| !l.is_empty()).next_back().unwrap_or("").to_string();
     if status.success() {
         let message = last(&out);
-        Ok(PasswordSet { ok: true, message: if message.is_empty() { "Password set. The phone asks for it before it opens a new Crush window here.".into() } else { message } })
+        Ok(PasswordSet { ok: true, message: if message.is_empty() { "Password set. The phone asks for it before it opens Crush Desktop here.".into() } else { message } })
     } else {
         // cobra prints "Error: <text>"; the text alone is shown.
         let message = last(&err);

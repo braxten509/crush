@@ -92,14 +92,8 @@ func (f *fakeBackend) Stream(_ context.Context, out *Output, _, _ string) error 
 	return err
 }
 
-// fakeSpinner counts starts and stops.
-type fakeSpinner struct{ starts, stops int }
-
-func (s *fakeSpinner) Start() { s.starts++ }
-func (s *fakeSpinner) Stop()  { s.stops++ }
-
 func quietTerminal(out *bytes.Buffer) Terminal {
-	return Terminal{Stdout: out, HideSpinner: true}
+	return Terminal{Stdout: out}
 }
 
 func TestRun_NewSessionStreamsAndEndsWithNewline(t *testing.T) {
@@ -213,38 +207,11 @@ func TestRun_PrepareAndResolveErrorsAreReturnedAsIs(t *testing.T) {
 	require.ErrorIs(t, err, b.resolveErr)
 }
 
-func TestOutput_StopSpinnerIsIdempotentAndHonoursHide(t *testing.T) {
+func TestOutput_FinishEndsTheReplyWithANewline(t *testing.T) {
 	t.Parallel()
 
-	s := &fakeSpinner{}
-	o := &Output{spinner: s}
-	o.StopSpinner()
-	o.StopSpinner()
-	require.Equal(t, 1, s.stops)
-
-	hidden := &fakeSpinner{}
-	o = &Output{spinner: hidden, hideSpinner: true}
-	o.StopSpinner()
-	require.Zero(t, hidden.stops)
-
-	var nilOutput *Output
-	nilOutput.StopSpinner()
-}
-
-func TestOutput_SpinnerOnlyOnTerminal(t *testing.T) {
-	t.Parallel()
-
-	// Test stderr is not a terminal, so no spinner is built.
-	built := false
 	var out bytes.Buffer
-	o := newOutput(t.Context(), func() {}, Terminal{
-		Stdout: &out,
-		NewSpinner: func(context.Context, context.CancelFunc) Spinner {
-			built = true
-			return &fakeSpinner{}
-		},
-	})
-	require.False(t, built)
+	o := newOutput(Terminal{Stdout: &out})
 	o.Finish()
 	require.Equal(t, "\n", out.String())
 }

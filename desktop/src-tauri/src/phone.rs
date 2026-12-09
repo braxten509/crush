@@ -137,10 +137,14 @@ struct Recording {
     // The phone-side process id of this recording's screenrecord.
     pid: Option<u32>,
     stopped: bool,
+    // The phone's upright screen size when recorded in a square frame.
+    screen: Option<(u32, u32)>,
 }
 
 enum State {
     Idle,
+    // The phone is being asked to start; the lock is free meanwhile.
+    Starting,
     Recording(Recording),
     Stopping,
 }
@@ -160,6 +164,9 @@ pub struct PhoneVideo {
     height: u32,
     duration: f64,
     frames: Vec<f64>,
+    /// The phone's upright screen size, as [width, height], for a recording
+    /// made in a square frame; None when the frame is the screen itself.
+    screen: Option<(u32, u32)>,
 }
 
 pub fn recordings_dir() -> PathBuf {
@@ -179,27 +186,80 @@ pub fn recording() -> bool {
 }
 
 pub fn record_start() -> AppResult<()> {
-    let mut held = state();
-    match *held {
-        State::Idle => {}
-        State::Stopping => return Err(AppError::new("phone_recording", "The last recording is still being saved")),
-        State::Recording(_) => return Err(AppError::new("phone_recording", "The phone is already recording")),
+    {
+        let mut held = state();
+        match *held {
+            State::Idle => {}
+            State::Starting => return Err(AppError::new("phone_recording", "The phone is already starting to record")),
+            State::Stopping => return Err(AppError::new("phone_recording", "The last recording is still being saved")),
+            State::Recording(_) => return Err(AppError::new("phone_recording", "The phone is already recording")),
+        }
+        *held = State::Starting;
     }
+    let started = start();
+    let mut held = state();
+    match started {
+        Ok(rec) => {
+            *held = State::Recording(rec);
+            Ok(())
+        }
+        Err(e) => {
+            *held = State::Idle;
+            Err(e)
+        }
+    }
+}
+
+fn start() -> AppResult<Recording> {
     let adb = adb().ok_or_else(|| AppError::new("no_phone", NO_PHONE))?;
     let serial = first_phone(&adb).ok_or_else(|| AppError::new("no_phone", NO_PHONE))?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or_default();
     let file = format!("phone-recording-{stamp}.mp4");
     let remote = format!("/data/local/tmp/crush-{file}");
+    // A square frame as wide as the screen's long side keeps a turned phone's
+    // picture at full size (owner, 2026-12-09); Android's recorder keeps one
+    // frame size and shrinks the turned picture into it. The size is written
+    // into the file afterwards (needs ffmpeg) so the viewer knows where the
+    // picture sits. A phone that refuses the size records the old way.
+    let screen = if tool("ffmpeg").is_some() { screen_size(&adb, &serial) } else { None };
+    if let Some((width, height)) = screen {
+        let side = width.max(height);
+        if let Some((child, pid)) = start_screenrecord(&adb, &serial, &format!("--size {side}x{side} "), &remote) {
+            return Ok(Recording { child, adb, serial, remote, file, pid: Some(pid), stopped: false, screen });
+        }
+    }
+    let Some((child, pid)) = start_screenrecord(&adb, &serial, "", &remote) else {
+        return Err(AppError::new("phone_failed", "Couldn't start recording on the phone"));
+    };
+    Ok(Recording { child, adb, serial, remote, file, pid: Some(pid), stopped: false, screen: None })
+}
+
+/// The phone's upright screen size from `wm size` (its override size when
+/// one is set, as the recorder uses it).
+fn screen_size(adb: &PathBuf, serial: &str) -> Option<(u32, u32)> {
+    let Ok(Ran::Exited { code: Some(0), stdout }) = run_limited(Command::new(adb).args(["-s", serial, "shell", "wm", "size"]), LIST_LIMIT, false) else {
+        return None;
+    };
+    let text = String::from_utf8_lossy(&stdout);
+    let size = |label: &str| {
+        let rest = text.lines().find_map(|line| line.trim().strip_prefix(label))?;
+        let (width, height) = rest.trim().split_once('x')?;
+        Some((width.trim().parse::<u32>().ok()?, height.trim().parse::<u32>().ok()?))
+    };
+    let (width, height) = size("Override size:").or_else(|| size("Physical size:"))?;
+    (width > 0 && height > 0).then(|| (width.min(height), width.max(height)))
+}
+
+/// How long a refused screenrecord takes to quit, at most.
+const REFUSE_LIMIT: Duration = Duration::from_millis(800);
+
+/// Starts screenrecord with `extra` options; the adb process and the
+/// phone-side id, or None when it couldn't start or quit at once.
+fn start_screenrecord(adb: &PathBuf, serial: &str, extra: &str, remote: &str) -> Option<(Child, u32)> {
     // The phone's shell prints its own id, then becomes screenrecord (exec
     // keeps the id), so the stop signals this recording and nothing else.
-    let script = format!("echo $$; exec screenrecord --time-limit {RECORD_LIMIT_SECS} --bit-rate 8M {remote}");
-    let mut child = Command::new(&adb)
-        .args(["-s", &serial, "shell", &script])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| AppError::new("phone_failed", format!("Couldn't start recording: {e}")))?;
+    let script = format!("echo $$; exec screenrecord --time-limit {RECORD_LIMIT_SECS} --bit-rate 8M {extra}{remote}");
+    let mut child = Command::new(adb).args(["-s", serial, "shell", &script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let pid = child.stdout.take().and_then(|out| {
         let (send, got) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -216,10 +276,18 @@ pub fn record_start() -> AppResult<()> {
     let Some(pid) = pid else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(AppError::new("phone_failed", "Couldn't start recording on the phone"));
+        return None;
     };
-    *held = State::Recording(Recording { child, adb, serial, remote, file, pid: Some(pid), stopped: false });
-    Ok(())
+    // A size the phone can't record makes screenrecord quit at once.
+    let until = Instant::now() + REFUSE_LIMIT;
+    while Instant::now() < until {
+        if !matches!(child.try_wait(), Ok(None)) {
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Some((child, pid))
 }
 
 pub fn record_stop() -> AppResult<PhoneVideo> {
@@ -228,13 +296,13 @@ pub fn record_stop() -> AppResult<PhoneVideo> {
         match std::mem::replace(&mut *held, State::Stopping) {
             State::Recording(rec) => rec,
             other => {
-                let busy = matches!(other, State::Stopping);
+                let message = match other {
+                    State::Stopping => AppError::new("phone_recording", "The recording is already being saved"),
+                    State::Starting => AppError::new("phone_recording", "The phone is still starting to record"),
+                    _ => AppError::new("phone_failed", "The phone isn't recording"),
+                };
                 *held = other;
-                return Err(if busy {
-                    AppError::new("phone_recording", "The recording is already being saved")
-                } else {
-                    AppError::new("phone_failed", "The phone isn't recording")
-                });
+                return Err(message);
             }
         }
     };
@@ -280,10 +348,16 @@ fn finish(rec: &mut Recording) -> Result<PhoneVideo, Kept> {
     let local = dir.join(&rec.file);
     if !local.is_file() {
         pull(rec, &local)?;
+        if let Some(screen) = rec.screen {
+            tag_screen(&local, screen);
+        }
     }
     // Only once the copy is safe here is the phone's copy removed.
     let _ = run_limited(Command::new(&rec.adb).args(["-s", &rec.serial, "shell", "rm", "-f", &rec.remote]), STOP_LIMIT, false);
-    probe(&local, &rec.file).map_err(Kept::Gone)
+    let mut video = probe(&local, &rec.file).map_err(Kept::Gone)?;
+    // Still known when ffmpeg couldn't write it into the file.
+    video.screen = video.screen.or(rec.screen);
+    Ok(video)
 }
 
 fn pull(rec: &Recording, local: &Path) -> Result<(), Kept> {
@@ -314,6 +388,28 @@ fn pull(rec: &Recording, local: &Path) -> Result<(), Kept> {
     }
 }
 
+const SCREEN_TAG: &str = "crush-screen=";
+
+/// Writes the phone's screen size into the recording's comment, copying the
+/// video as it is. Left untagged when ffmpeg fails.
+fn tag_screen(local: &Path, (width, height): (u32, u32)) {
+    let Some(ffmpeg) = tool("ffmpeg") else { return };
+    let tagged = local.with_extension("tagged.mp4");
+    let ran = run_limited(
+        Command::new(&ffmpeg)
+            .args(["-v", "error", "-y", "-i"])
+            .arg(local)
+            // Video only: the phone's extra data tracks can't be copied.
+            .args(["-map", "0:v", "-c", "copy", "-metadata", &format!("comment={SCREEN_TAG}{width}x{height}")])
+            .arg(&tagged),
+        PULL_LIMIT,
+        false,
+    );
+    if !(matches!(ran, Ok(Ran::Exited { code: Some(0), .. })) && std::fs::rename(&tagged, local).is_ok()) {
+        let _ = std::fs::remove_file(&tagged);
+    }
+}
+
 fn probe(local: &Path, file: &str) -> AppResult<PhoneVideo> {
     let bytes = std::fs::metadata(local).map(|m| m.len()).unwrap_or(0);
     let mut video = PhoneVideo {
@@ -324,11 +420,12 @@ fn probe(local: &Path, file: &str) -> AppResult<PhoneVideo> {
         height: 0,
         duration: 0.0,
         frames: Vec::new(),
+        screen: None,
     };
     let Some(ffprobe) = tool("ffprobe") else { return Ok(video) };
     let size = run_limited(
         Command::new(&ffprobe)
-            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration", "-of", "default=nw=1"])
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration:format_tags=comment", "-of", "default=nw=1"])
             .arg(local),
         PROBE_LIMIT,
         false,
@@ -339,6 +436,12 @@ fn probe(local: &Path, file: &str) -> AppResult<PhoneVideo> {
                 Some(("width", v)) => video.width = v.trim().parse().unwrap_or(0),
                 Some(("height", v)) => video.height = v.trim().parse().unwrap_or(0),
                 Some(("duration", v)) => video.duration = v.trim().parse().unwrap_or(0.0),
+                Some(("TAG:comment", v)) => {
+                    video.screen = v.trim().strip_prefix(SCREEN_TAG).and_then(|size| {
+                        let (width, height) = size.split_once('x')?;
+                        Some((width.parse().ok()?, height.parse().ok()?))
+                    });
+                }
                 _ => {}
             }
         }
@@ -417,7 +520,7 @@ pub fn attach_copy(path: String, cwd: String, video: bool) -> AppResult<Attached
     let mut out = if video {
         probe(&local, &file)?
     } else {
-        PhoneVideo { path: String::new(), file: String::new(), bytes: 0, width: 0, height: 0, duration: 0.0, frames: Vec::new() }
+        PhoneVideo { path: String::new(), file: String::new(), bytes: 0, width: 0, height: 0, duration: 0.0, frames: Vec::new(), screen: None }
     };
     out.path = kept.to_string_lossy().into_owned();
     out.bytes = meta.len();

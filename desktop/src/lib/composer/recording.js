@@ -48,6 +48,8 @@ export function videoAttachment(video, existing, original = null) {
       duration: video.duration || 0,
       bytes: video.bytes || 0,
       frames: Array.isArray(video.frames) ? video.frames : [],
+      // The phone's upright screen size, for a square recording.
+      screen: Array.isArray(video.screen) && video.screen[0] && video.screen[1] ? { width: video.screen[0], height: video.screen[1] } : null,
     },
     marks: [],
   };
@@ -77,8 +79,15 @@ export function expandRecordings(text, attachments) {
       out.push(attachment);
       continue;
     }
-    const { width, height, duration, frames } = attachment.video;
-    const facts = [width && height ? `${width}×${height}` : "", duration ? `${duration.toFixed(1)} s` : "", frames.length ? `${frames.length} frames` : ""].filter(Boolean).join(", ");
+    const { width, height, duration, frames, screen } = attachment.video;
+    const facts = [
+      width && height ? `${width}×${height}` : "",
+      screen ? `square frame around the phone's ${screen.width}×${screen.height} screen, upright or turned` : "",
+      duration ? `${duration.toFixed(1)} s` : "",
+      frames.length ? `${frames.length} frames` : "",
+    ]
+      .filter(Boolean)
+      .join(", ");
     const what = attachment.dropped ? "Video" : "Phone screen recording";
     lines.push(`${what} ${attachment.name}: ${attachment.path}${facts ? ` (${facts})` : ""}`);
     const marks = [...attachment.marks].sort((a, b) => a.frame - b.frame);

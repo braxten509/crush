@@ -9,12 +9,15 @@
   import Icon from "../Icon.svelte";
   import Rule from "../Rule.svelte";
   import { bakeMarks, drawLines, NOTE_FONT, noteSize, penWidth } from "./marks.js";
+  import { pictureBox, pictureBoxes } from "./fit.js";
 
   const FALLBACK_FPS = 30;
   const BIG_STEP = 10;
   // Ctrl + mouse wheel zooms in up to 10 times the starting size, never
   // smaller than it; dragging moves around (owner, 2026-11-08).
   const MAX_ZOOM = 10;
+  // How often a playing video is checked for a turned phone, in ms.
+  const FIT_EVERY = 250;
 
   let root = $state(null);
   let player = $state(null);
@@ -28,6 +31,12 @@
   let screen = $state(null);
   let zoom = $state(1);
   let base = $state({ width: 0, height: 0 });
+  // A phone recording zooms to the box the phone's picture fills when the
+  // rest of the frame is black, as when the phone is turned (owner,
+  // 2026-12-09). The owner's own zoom or drag holds until the box changes.
+  let fitBox = $state.raw(null); // raw: compared by identity with boxes
+  let manual = false;
+  let fitCheckedAt = 0;
   let dragged = false;
   let opener = null;
   // The red pen and Text draw on the frame shown (owner, 2026-11-08). Each
@@ -56,6 +65,7 @@
     return Array.from({ length: count }, (_, i) => i / FALLBACK_FPS);
   });
   const time = $derived(frames[at] ?? 0);
+  const boxes = $derived(pictureBoxes(natural.width, natural.height, info.screen));
   const zoomed = $derived(zoom > 1 && base.width > 0);
   const markedHere = $derived(marks.some((m) => m.frame === at));
   const here = $derived(drawn[at] ?? []);
@@ -72,6 +82,8 @@
     loadedDuration = 0;
     capturing = false;
     zoom = 1;
+    fitBox = null;
+    manual = false;
     tool = null;
     draft = null;
     natural = { width: 0, height: 0 };
@@ -141,6 +153,7 @@
     let handle = 0;
     const follow = () => {
       at = frameAt(video.currentTime);
+      if (performance.now() - fitCheckedAt >= FIT_EVERY) checkFit();
       handle = video.requestVideoFrameCallback(follow);
     };
     handle = video.requestVideoFrameCallback(follow);
@@ -350,12 +363,49 @@
     show(at);
   }
 
+  // Looks at the frame shown; a new box is zoomed to.
+  function checkFit() {
+    fitCheckedAt = performance.now();
+    if (!player || failed) return;
+    const next = pictureBox(player, boxes, fitBox);
+    if (next === fitBox) return;
+    fitBox = next;
+    manual = false;
+    applyFit();
+  }
+
+  // The zoom and scroll that fill the screen with the box (or the whole
+  // frame without one), in the zoom the owner's Ctrl + wheel also uses.
+  async function applyFit() {
+    if (manual || !player || !screen || !natural.width) return;
+    const width = screen.clientWidth;
+    const height = screen.clientHeight;
+    const whole = Math.min(width / natural.width, height / natural.height);
+    if (!whole) return;
+    const box = fitBox;
+    base = { width: natural.width * whole, height: natural.height * whole };
+    zoom = box ? Math.max(1, Math.min(MAX_ZOOM, Math.min(width / box.width, height / box.height) / whole)) : 1;
+    await tick();
+    if (!player || !screen || box !== fitBox || manual) return;
+    const shownScale = whole * zoom;
+    screen.scrollLeft = box ? player.offsetLeft + (box.x + box.width / 2) * shownScale - width / 2 : 0;
+    screen.scrollTop = box ? player.offsetTop + (box.y + box.height / 2) * shownScale - height / 2 : 0;
+  }
+
+  $effect(() => {
+    if (!screen) return;
+    const observer = new ResizeObserver(() => applyFit());
+    observer.observe(screen);
+    return () => observer.disconnect();
+  });
+
   // Ctrl + wheel: zoom toward the mouse, keeping the spot under it in place.
   async function wheel(event) {
     if (!event.ctrlKey || !player || !screen) return;
     event.preventDefault();
     const next = Math.max(1, Math.min(MAX_ZOOM, zoom * Math.exp(-event.deltaY * 0.002)));
     if (next === zoom) return;
+    manual = true;
     if (zoom === 1) base = { width: player.offsetWidth, height: player.offsetHeight };
     const box = screen.getBoundingClientRect();
     const x = event.clientX - box.left;
@@ -384,7 +434,7 @@
     const element = screen;
     const start = { x: event.clientX, y: event.clientY, left: element.scrollLeft, top: element.scrollTop };
     const move = (e) => {
-      if (Math.abs(e.clientX - start.x) + Math.abs(e.clientY - start.y) > 3) dragged = true;
+      if (Math.abs(e.clientX - start.x) + Math.abs(e.clientY - start.y) > 3) dragged = manual = true;
       element.scrollLeft = start.left - (e.clientX - start.x);
       element.scrollTop = start.top - (e.clientY - start.y);
     };
@@ -487,6 +537,7 @@
               onpause={() => (playing = false)}
               onended={() => ((playing = false), show(frames.length - 1))}
               onerror={() => (failed = true)}
+              onseeked={checkFit}
               style:width={zoomed ? `${base.width * zoom}px` : null}
               style:height={zoomed ? `${base.height * zoom}px` : null}
               onclick={videoClick}

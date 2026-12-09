@@ -64,6 +64,8 @@ jobs:
         # app can start.
         run: |
           electron/stage.sh build/app
+          # The commit the app's updater compares with the fork's main.
+          printf '{"commit":"%s"}\n' "$GITHUB_SHA" > build/app/build.json
           pnpm dlx @electron/packager@20.3.0 build/app "Crush Desktop" --platform=darwin --arch=arm64 \
             --electron-version="$(node -p 'require("electron/package.json").version')" \
             --icon=src-tauri/icons/icon.icns --app-bundle-id=dev.braxten.crush-desktop --no-asar --out=build/out --overwrite

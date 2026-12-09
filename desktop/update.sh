@@ -16,6 +16,7 @@
 #
 # Settings (environment, for tests): CRUSH_UPDATE_REPO, CRUSH_UPDATE_BRANCH,
 # CRUSH_UPDATE_WORK (cache folder), CRUSH_UPDATE_LIB (app install folder),
+# CRUSH_UPDATE_APP (the Mac app bundle; default the one running this script),
 # CRUSH_UPDATE_BIN (app launcher), CRUSH_UPDATE_CRUSH (terminal crush to
 # replace), CRUSH_UPDATE_BACKUPS, CRUSH_UPDATE_PROVIDERS (the local
 # cli_providers.go the terminal crush is built with, when present),
@@ -28,6 +29,12 @@ STATE="${XDG_STATE_HOME:-$HOME/.local/state}"
 WORK="${CRUSH_UPDATE_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/crush-desktop-update}"
 LIB="${CRUSH_UPDATE_LIB:-$HOME/.local/lib/crush-desktop/app}"
 BIN="${CRUSH_UPDATE_BIN:-$HOME/.local/bin/crush-desktop}"
+# The Mac app bundle: the one this updater runs from, else /Applications.
+case "$HERE" in
+  *.app/Contents/Resources/app) APP_DEFAULT="${HERE%/Contents/Resources/app}" ;;
+  *) APP_DEFAULT="/Applications/Crush Desktop.app" ;;
+esac
+APP="${CRUSH_UPDATE_APP:-$APP_DEFAULT}"
 CRUSH="${CRUSH_UPDATE_CRUSH:-$(command -v crush || echo "$HOME/.local/bin/crush")}"
 BACKUPS="${CRUSH_UPDATE_BACKUPS:-$STATE/crush/binary-backups}"
 PROVIDERS="${CRUSH_UPDATE_PROVIDERS:-$HOME/dev/crush/internal/config/cli_providers.go}"
@@ -77,7 +84,14 @@ run() {
   LOG="$WORK/update.log"
   : >"$LOG"
   exec 9>"$WORK/lock"
-  flock -n 9 || fail "an update is already running"
+  # macOS has no flock(1); perl's flock takes the same lock on the open file,
+  # which stays held through fd 9 until this script exits.
+  if command -v flock >/dev/null; then
+    flock -n 9 || fail "an update is already running"
+  else
+    perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; flock($f, LOCK_EX | LOCK_NB) or exit 1' ||
+      fail "an update is already running"
+  fi
   local src="$WORK/src"
   rm -rf "$src"
   echo "== copy $REPO $BRANCH" >>"$LOG"
@@ -91,7 +105,8 @@ run() {
   nice -n 10 pnpm install --frozen-lockfile >>"$LOG" 2>&1 || fail "installing the app's packages failed"
   # pnpm skips packages' own setup steps: Electron fetches its program here
   # (from its download cache when it has it).
-  if [ ! -x node_modules/electron/dist/electron ]; then
+  # The Mac install has @electron/packager fetch it instead.
+  if [ "$(uname -s)" != Darwin ] && [ ! -x node_modules/electron/dist/electron ]; then
     node node_modules/electron/install.js >>"$LOG" 2>&1 || fail "fetching Electron failed"
   fi
   nice -n 10 pnpm build >>"$LOG" 2>&1 || fail "building the screens failed"
@@ -123,9 +138,12 @@ run() {
   # Every build passed: install the app (its old folder swapped out whole),
   # then the terminal crush (backed up first).
   echo "== install" >>"$LOG"
-  CRUSH_DESKTOP_LIVE=1 CRUSH_DESKTOP_LIB="$LIB" CRUSH_DESKTOP_BIN="$BIN" CRUSH_DESKTOP_COMMIT="$commit" ./install.sh >>"$LOG" 2>&1 || fail "installing the app failed"
+  CRUSH_DESKTOP_LIVE=1 CRUSH_DESKTOP_LIB="$LIB" CRUSH_DESKTOP_BIN="$BIN" CRUSH_DESKTOP_APP="$APP" CRUSH_DESKTOP_COMMIT="$commit" ./install.sh >>"$LOG" 2>&1 || fail "installing the app failed"
   local real old
-  real="$(readlink -f "$CRUSH")"
+  # macOS readlink -f prints nothing for a crush not installed yet.
+  real="$(readlink -f "$CRUSH" 2>/dev/null || true)"
+  [ -n "$real" ] || real="$CRUSH"
+  mkdir -p "$(dirname "$real")"
   if [ -e "$real" ]; then
     old="$("$real" --version 2>/dev/null | awk '{print $3}')"
     mkdir -p "$BACKUPS"

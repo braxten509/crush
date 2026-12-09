@@ -65,6 +65,16 @@ const TYPES = {
   ".wasm": "application/wasm",
 };
 
+// macOS starts an app opened from Finder, the Dock or Spotlight in "/", where
+// the engine cannot make its .crush folder; start in the home folder instead.
+if (process.platform === "darwin" && process.cwd() === "/") {
+  try {
+    process.chdir(os.homedir());
+  } catch {
+    // Keep "/": the window says the project could not open.
+  }
+}
+
 // -- The command line. Electron's own switches and the script path are not
 // the app's; the helper reads the rest as the terminal's flags (main.rs).
 const args = process.argv.slice(app.isPackaged ? 1 : 2).filter((arg) => !/^--(ozone|enable-features|disable-features|no-sandbox)/.test(arg));

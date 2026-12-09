@@ -17,6 +17,22 @@ electron/crush-desktop   # runs the build from this folder
 ./install.sh          # installs it for this user (quit the app first)
 ```
 
+On a Mac (Apple Silicon), one command builds the fork's `main` and installs
+the app in `/Applications/Crush Desktop.app` and `crush` on PATH (the old
+`crush` is backed up first). It needs the Xcode command line tools, Go, Node,
+Rust and pnpm (installed for you when missing):
+
+```sh
+desktop/install-mac.sh
+# or, without a checkout:
+curl -fsSL https://raw.githubusercontent.com/braxten509/crush/main/desktop/install-mac.sh | bash
+```
+
+It runs the app's own updater (`update.sh run`), so the app's update button
+does the same later. From a checkout, `tests/build.sh` then `./install.sh`
+also works on a Mac: it packages the app with `@electron/packager` and
+installs it in `/Applications` (`CRUSH_DESKTOP_APP` picks another place).
+
 The window is Electron (`electron/main.cjs`, with `electron/preload.cjs` giving
 the page `window.crushBridge`). It starts the Rust helper
 `src-tauri/target/release/crush-desktop-core`, which does the app's work and

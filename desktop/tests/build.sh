@@ -7,4 +7,9 @@ cd "$(dirname "$0")/.."
 pnpm install --prefer-offline --reporter=append-only
 pnpm build
 cargo build --release --manifest-path src-tauri/Cargo.toml
-ls -la src-tauri/target/release/crush-desktop-core node_modules/electron/dist/electron
+if [ "$(uname -s)" = Darwin ]; then
+  # The Mac install (install.sh) has @electron/packager fetch Electron.
+  ls -la src-tauri/target/release/crush-desktop-core
+else
+  ls -la src-tauri/target/release/crush-desktop-core node_modules/electron/dist/electron
+fi

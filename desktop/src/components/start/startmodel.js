@@ -46,23 +46,16 @@ export function loadingView({ state, workspace, switching, switchingTo, listLoad
   return null;
 }
 
-// Which start screen the middle column shows once joined (the terminal
-// decides the same way at start, internal/ui/model/ui.go:522-528, and shows
-// the opening line instead of the chat while a switch is pending,
-// draw.go:76-81,133-136):
+// Which start screen the middle column shows once joined:
 //   "opening"    a chat is being opened (LIST-034)
 //   "chat"       a chat is shown: no start screen
-//   "hold"       nothing to show yet: the list, a launch chat (-s / -C) or the
-//                init question is still on its way, so no screen flashes
-//   "onboarding" no usable model: the agent is not ready and no provider is set up
-//   "init"       the project still needs initializing (START-002)
-//   "landing"    otherwise (START-003)
-export function chooseScreen({ currentId, opening, loaded, launch, needsInit, agentReady, configured }) {
+//   "hold"       nothing to show yet: the list or a launch chat (-s / -C) is
+//                still on its way, so no screen flashes
+//   "landing"    no chat selected: empty panel
+export function chooseScreen({ currentId, opening, loaded, launch }) {
   if (opening) return "opening";
   if (currentId) return "chat";
-  if (!loaded || launch === "pending" || needsInit === null) return "hold";
-  if (agentReady === false && configured === false) return "onboarding";
-  if (needsInit === true) return "init";
+  if (!loaded || launch === "pending") return "hold";
   return "landing";
 }
 

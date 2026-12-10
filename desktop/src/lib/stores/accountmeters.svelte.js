@@ -337,9 +337,11 @@ function combineParts(entries) {
     sumMax += Math.max(0, 100 - reserve);
   }
   // The row shows the raw sum of what is left across accounts (may pass
-  // 100 %); the bar shows how much of everything available that is.
+  // 100 %); the bar shows how much of everything available that is, while the
+  // warning level follows the displayed percent left.
+  const shownLeft = Math.round(sumLeft);
   const bar = sumMax > 0 ? Math.max(0, Math.min(100, Math.round((sumLeft / sumMax) * 100))) : 0;
-  return { left: Math.round(sumLeft), bar, level: meterLevel(bar), ...(estimated ? { estimated } : {}) };
+  return { left: shownLeft, bar, level: meterLevel(shownLeft), ...(estimated ? { estimated } : {}) };
 }
 
 // Summed usage remaining per provider (the raw percent left added across

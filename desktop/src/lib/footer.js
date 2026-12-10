@@ -228,6 +228,11 @@ export function footerText(fields) {
   return fields.map((f) => f.text).join(" · ");
 }
 
+function displayedLeft(left) {
+  if (left === null || left === undefined || !Number.isFinite(Number(left))) return null;
+  return Number(goFixed(left, 0));
+}
+
 // How low a meter is (owner, 2026-10-20): "" above 30 % left, "low" under 30
 // (amber), "out" under 10 (rose). It colors the bar and the number in place of
 // the old warning triangle.
@@ -265,7 +270,7 @@ export function meterModel({ items = DEFAULT_FOOTER_ITEMS, session = null, limit
       text: left === null ? "–" : `${goFixed(left, 0)}% left`,
       // As the sidebar's context line (elements.go:144): over 80 % used.
       warn: left !== null && left < 20,
-      level: meterLevel(left),
+      level: meterLevel(displayedLeft(left)),
       // Under it, the tokens used and the limit (owner, 2026-10-25); the
       // word " tokens" is a tail the panel drops when it is narrow.
       resets: words ? wholeTokens(words.tokens).replace("/", " / ").replace(/ tokens$/u, "") : "",
@@ -310,10 +315,10 @@ export function meterModel({ items = DEFAULT_FOOTER_ITEMS, session = null, limit
       ...(window.total ? { labelNote: "(TOTAL)" } : {}),
       left: fill,
       text: `${windowPercent(window)} left`,
-      // Under 20 % left (sidebar.go:136-139); a summed total warns once the
-      // accounts together hold under a fifth of what they could.
-      warn: fill < 20,
-      level: meterLevel(fill),
+      // Under 20 % left (sidebar.go:136-139); color and warn follow the
+      // displayed percent left rather than the summed bar share.
+      warn: window.left < 20,
+      level: meterLevel(displayedLeft(window.left)),
       resets: limitWords.resets,
     });
     lines.push(limitWords.resets ? `${limitWords.text} · ${limitWords.resets}` : limitWords.text);

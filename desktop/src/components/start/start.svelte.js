@@ -43,9 +43,6 @@ export function screen() {
     opening: sessions.opening,
     loaded: sessions.loaded || start.listGaveUp,
     launch: start.launch,
-    needsInit: start.needsInit,
-    agentReady: ws.agent ? ws.agent.is_ready : undefined,
-    configured: start.configured,
   });
 }
 

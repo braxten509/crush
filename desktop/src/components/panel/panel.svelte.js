@@ -17,8 +17,7 @@
 //   toField(from)          focus back to the typing box (SIDE-012 Tab, SIDE-002)
 //
 // Everything is read from the stores' state (design 1.5.3); nothing here asks
-// the engine for anything. panel.needsInit is the answer HelpSheet asks for
-// when help opens with no chat shown.
+// the engine for anything.
 import { cliState } from "../../lib/accounts/state.svelte.js";
 import { compactionLimit } from "../../lib/compaction.js";
 import { fallback } from "../../lib/fallback/store.svelte.js";
@@ -36,7 +35,7 @@ import { ws } from "../../lib/stores/workspace.svelte.js";
 import { agentNow } from "../../lib/live/helpers.svelte.js";
 import { lspRows, mcpRows, skillRows } from "./rows.js";
 
-export const panel = $state({ detailsOpen: false, focused: false, needsInit: false });
+export const panel = $state({ detailsOpen: false, focused: false });
 
 // The panel width, in picture px, its meters' words need to show whole
 // (Meters.svelte measures it; App.svelte keeps the panel at least this wide).
@@ -153,7 +152,7 @@ export function helpNow() {
   const unfinished = (sessions.byId[sid]?.todos ?? []).some((t) => t?.status !== "completed");
   const slot = ui.slot ? { entries: ui.slot.props?.help ?? [], collapsedHelp: ui.slot.props?.collapsedHelp ?? "" } : null;
   return {
-    screen: sid ? "chat" : panel.needsInit ? "init" : "landing",
+    screen: sid ? "chat" : "landing",
     focus: ui.focus,
     busy: sid ? busy(sid) : false,
     queued,

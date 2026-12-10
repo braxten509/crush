@@ -19,15 +19,15 @@
 
   function measure() {
     const column = layer?.parentElement;
-    const head = column?.querySelector(":scope > .rule.under-head");
-    const foot = column?.querySelector(":scope > .rule.above-composer");
-    if (!foot) {
+    if (!column) {
       band = null;
       return;
     }
-    // The blank start screen has no head (Conversation.svelte): the band starts at the top.
+    const head = column.querySelector(":scope > .rule.under-head");
+    const foot = column.querySelector(":scope > .rule.above-composer") ?? column.querySelector(":scope > .strip-anchor");
+    // Without a head or composer the empty band covers the whole column.
     const top = head ? head.offsetTop + head.offsetHeight : 0;
-    const bottom = column.clientHeight - foot.offsetTop;
+    const bottom = foot ? column.clientHeight - foot.offsetTop : 0;
     if (band?.top !== top || band?.bottom !== bottom) band = { top, bottom };
   }
 

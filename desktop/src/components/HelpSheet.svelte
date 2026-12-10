@@ -8,30 +8,11 @@
   // a sheet of the stack: keys keep their usual way (1.8). Placed by
   // OverlayHost.
   import { unfold } from "../lib/motion.js";
-  import { api } from "../lib/engine/api.js";
-  import { sessions } from "../lib/stores/sessions.svelte.js";
   import { ui } from "../lib/stores/ui.svelte.js";
   import { helpGroups } from "./panel/help.js";
-  import { helpNow, panel } from "./panel/panel.svelte.js";
+  import { helpNow } from "./panel/panel.svelte.js";
   import { timelineBox, trackBox } from "./panel/place.js";
   import Rule from "./Rule.svelte";
-
-  // With no chat shown, the project may be waiting for its set-up (the
-  // terminal's uiInitialize, START-002): asked once each time help opens.
-  $effect(() => {
-    if (!ui.help || sessions.currentId) return;
-    let live = true;
-    api.needsInit().then(
-      (answer) => {
-        if (live) panel.needsInit = answer?.needs_init === true;
-      },
-      () => {},
-    );
-    return () => {
-      live = false;
-      panel.needsInit = false;
-    };
-  });
 
   const groups = $derived(helpGroups(helpNow()));
 

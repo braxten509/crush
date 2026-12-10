@@ -73,21 +73,15 @@ describe("chooseScreen", () => {
     expect(chooseScreen({ ...base, currentId: "a", needsInit: true })).toBe("chat");
   });
 
-  it("holds while the list, a launch chat or the init answer is on its way", () => {
+  it("holds while the list or a launch chat is on its way", () => {
     expect(chooseScreen({ ...base, loaded: false })).toBe("hold");
     expect(chooseScreen({ ...base, launch: "pending" })).toBe("hold");
-    expect(chooseScreen({ ...base, needsInit: null })).toBe("hold");
   });
 
-  it("onboards only when the agent is not ready and no provider is set up (START-001)", () => {
-    expect(chooseScreen({ ...base, agentReady: false, configured: false, needsInit: true })).toBe("onboarding");
-    expect(chooseScreen({ ...base, agentReady: false, configured: true })).toBe("landing");
-    expect(chooseScreen({ ...base, agentReady: true, configured: false })).toBe("landing");
-    expect(chooseScreen({ ...base, agentReady: undefined, configured: false })).toBe("landing");
-  });
-
-  it("asks to initialize before the landing page (START-002, START-003)", () => {
-    expect(chooseScreen({ ...base, needsInit: true })).toBe("init");
+  it("shows the empty landing screen whenever no chat is selected", () => {
+    expect(chooseScreen({ ...base, agentReady: false, configured: false, needsInit: true })).toBe("landing");
+    expect(chooseScreen({ ...base, needsInit: null })).toBe("landing");
+    expect(chooseScreen({ ...base, needsInit: true })).toBe("landing");
     expect(chooseScreen(base)).toBe("landing");
   });
 });

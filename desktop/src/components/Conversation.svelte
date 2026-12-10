@@ -12,10 +12,8 @@
   import NoticeLine from "./NoticeLine.svelte";
   import MeterStrip from "./panel/MeterStrip.svelte";
   import Rule from "./Rule.svelte";
-  import InitPrompt from "./start/InitPrompt.svelte";
   import LockedPage from "./LockedPage.svelte";
   import Landing from "./start/Landing.svelte";
-  import Onboarding from "./start/Onboarding.svelte";
   import Opening from "./start/Opening.svelte";
   import Rail from "./timeline/Rail.svelte";
   import TimelineStack from "./timeline/TimelineStack.svelte";
@@ -28,13 +26,9 @@
   const sessionId = $derived(sessions.currentId);
   const remote = $derived(Boolean(shownShare()));
   const session = $derived(sessions.byId[sessions.currentId] ?? null);
-  // The head and its rule show only with something in them: a chat, a chat
-  // opening, or the wordmark screens. The blank start screen has no empty
-  // bar at the top (owner, 2026-10-19).
-  const headed = $derived(["chat", "opening", "init", "onboarding"].includes(screen()));
-  // A chat has no head of its own any more (its title, folder and branch are
-  // in the top bar; owner, 2026-10-20): only the wordmark screens draw one.
-  const branded = $derived(["init", "onboarding"].includes(screen()));
+  // The head shows only for a chat or an opening chat; when no chat is
+  // selected the panel stays empty (no wordmark, no init/onboarding screen).
+  const headed = $derived(["chat", "opening"].includes(screen()));
   // The rail draws under the shown chat once its messages are in.
   const chatShown = $derived(Boolean(sessionId) && !sessions.opening && messages.bySession[sessionId]?.status === "ready");
   let column = $state(null);
@@ -46,12 +40,9 @@
 <main class="conversation" bind:this={column} aria-label={session?.title || "Conversation"}>
   {#if headed}
     <ChatHead {session} />
-    {#if branded}<Rule marks="both" class="under-head" />{/if}
   {/if}
 
   <!-- The start screens show themselves in the timeline's place when they apply (P3.9). -->
-  <Onboarding />
-  <InitPrompt />
   <Landing />
   <Opening />
   <!-- The rail is drawn before the chats, so their keys cover it (owner,
@@ -69,8 +60,8 @@
     <Rule marks="both" class="above-composer" />
 
     <Composer {sessionId} />
+    {#if metersUnderField() || remote}<MeterStrip meters={metersUnderField()} {remote} />{/if}
   {/if}
-  {#if metersUnderField() || remote}<MeterStrip meters={metersUnderField()} {remote} />{/if}
 </main>
 
 <style>

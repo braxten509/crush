@@ -36,11 +36,21 @@ func TestRefreshLimitsDuringTurnFetchesEveryCall(t *testing.T) {
 
 func TestCommandCodePublishesUsageDuringAndAfterReply(t *testing.T) {
 	kind := config.TypeCommandCodeCLI
-	var used atomic.Int32
+	var fetches, used atomic.Int32
+	fetchStarted, finishFetch := make(chan struct{}), make(chan struct{})
 	used.Store(17)
 	t.Cleanup(SetLimitFetchersForTest(map[catwalk.Type]func(context.Context) ([]Limit, error){
 		kind: func(context.Context) ([]Limit, error) {
-			return []Limit{{Name: "5h", Used: float64(used.Load())}}, nil
+			balance := float64(used.Load())
+			if fetches.Add(1) == 2 {
+				close(fetchStarted)
+				select {
+				case <-finishFetch:
+				case <-t.Context().Done():
+					return nil, context.Canceled
+				}
+			}
+			return []Limit{{Name: "5h", Used: balance}}, nil
 		},
 	}))
 
@@ -70,19 +80,33 @@ func TestCommandCodePublishesUsageDuringAndAfterReply(t *testing.T) {
 		t:     Turn{Emit: func(Event) error { return nil }},
 		calls: make(map[string]*acpTool), stopSteer: func() {},
 	}
-	done, err, _ := r.handleLine("", rpcMessage{
-		Method: "session/update",
-		Params: []byte(`{"update":{"sessionUpdate":"tool_call","toolCallId":"read","title":"Read","status":"pending"}}`),
-	})
-	require.NoError(t, err)
-	require.False(t, done)
+	toolStep := func(id string) {
+		t.Helper()
+		done, err, _ := r.handleLine("", rpcMessage{
+			Method: "session/update",
+			Params: []byte(`{"update":{"sessionUpdate":"tool_call","toolCallId":"` + id + `","title":"Read","status":"pending"}}`),
+		})
+		require.NoError(t, err)
+		require.False(t, done)
+	}
+	toolStep("read")
 	wantUsage(17)
 
+	// Finish the turn while a tool-step reading is still in flight.
+	used.Store(20)
+	toolStep("read-next")
+	select {
+	case <-fetchStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second tool-step read did not start")
+	}
 	used.Store(23)
-	done, err, _ = r.handleLine(acpPromptID, rpcMessage{
+	done, err, _ := r.handleLine(acpPromptID, rpcMessage{
 		Result: []byte(`{"stopReason":"end_turn"}`),
 	})
 	require.NoError(t, err)
 	require.True(t, done)
+	close(finishFetch)
+	wantUsage(20)
 	wantUsage(23)
 }

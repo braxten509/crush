@@ -5,7 +5,6 @@
 import { api } from "../engine/api.js";
 import { onEvent, onResync } from "../engine/events.js";
 import { CODEX } from "../fallback/blocks.js";
-import { measureUsage } from "../footer.js";
 
 export const limits = $state({ byKind: {} }); // limitsKey → CLILimits with the newest read_at (engine design 5.9)
 
@@ -41,11 +40,8 @@ export function applyLimits(reading) {
   const at = readTime(reading.read_at);
   const stored = limits.byKind[key];
   const storedAt = readTime(stored?.read_at);
-  const ageOrder = at && storedAt ? compareTimes(at, storedAt) : 0;
-  if (storedAt && (!at || ageOrder < 0)) return;
-  const priorUsage = stored?.measuredUsage;
-  const measuredUsage = storedAt && ageOrder === 0 ? priorUsage : measureUsage(reading, priorUsage);
-  limits.byKind[key] = measuredUsage ? { ...reading, measuredUsage } : reading;
+  if (storedAt && (!at || compareTimes(at, storedAt) < 0)) return;
+  limits.byKind[key] = reading;
 }
 
 // Drops a cached reading for an account that was signed out or removed.

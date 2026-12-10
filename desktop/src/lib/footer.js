@@ -368,8 +368,6 @@ function goTime(value) {
   return Number.isFinite(ms) ? ms + Math.floor(Number((m[2] ?? "").padEnd(9, "0")) / 1e6) : null;
 }
 
-const USAGE_SAMPLE_MS = 5 * 60 * 60_000;
-
 export function reportedSpan(window) {
   return USAGE_SPANS.find((span) => window.name === span || window.name?.startsWith(`${span} `));
 }
@@ -378,53 +376,6 @@ export function reportedSpan(window) {
 export function usageScope(window) {
   const span = reportedSpan(window);
   return window.model || (span && window.name.slice(span.length).trim()) || "";
-}
-
-function usagePairKey(shorter, longer) {
-  return JSON.stringify([shorter.name, longer.name, usageScope(shorter)]);
-}
-
-function measureUsagePair(shorter, longer, at, previous) {
-  const shortReset = goTime(shorter.resets_at);
-  const longReset = goTime(longer.resets_at);
-  if (shortReset === null || shortReset <= at || longReset === null || longReset <= at ||
-      !Number.isFinite(shorter.used) || !Number.isFinite(longer.used)) return undefined;
-
-  const baseline = previous?.baseline;
-  const current = { shortReset, longReset, shortUsed: shorter.used, longUsed: longer.used };
-  const sameLongWindow = baseline?.longReset === longReset && current.longUsed >= baseline.longUsed;
-  const sample = sameLongWindow ? previous.sample : null;
-  if (!sameLongWindow || baseline.shortReset !== shortReset) return { baseline: current, sample };
-  if (current.shortUsed < baseline.shortUsed) return { baseline: current, sample: null };
-
-  const shortChange = current.shortUsed - baseline.shortUsed;
-  const longChange = current.longUsed - baseline.longUsed;
-  // Rounded or partial readings can move the two meters on different polls.
-  if (shortChange <= 0 || longChange <= 0) return previous;
-  // At 100%, a provider may omit part of the usage since the baseline.
-  if (current.shortUsed >= 100 || current.longUsed >= 100) return { baseline: current, sample };
-  return { baseline: current, sample: { rate: longChange / shortChange, expires: at + USAGE_SAMPLE_MS } };
-}
-
-// Sample only windows of the same model scope. A broad limit could change
-// from work outside a narrower limit, so their deltas cannot be compared.
-export function measureUsage(reading, previous) {
-  if (reading.error) return previous;
-  const at = goTime(reading.read_at);
-  if (at === null) return previous;
-  const windows = reading.windows ?? [];
-  const measured = {};
-  for (const shorter of windows) {
-    const span = reportedSpan(shorter);
-    if (!span) continue;
-    for (const longer of windows) {
-      if (!isLonger(longer, span) || usageScope(shorter) !== usageScope(longer)) continue;
-      const key = usagePairKey(shorter, longer);
-      const pair = measureUsagePair(shorter, longer, at, previous?.[key]);
-      if (pair) measured[key] = pair;
-    }
-  }
-  return Object.keys(measured).length > 0 ? measured : undefined;
 }
 
 function isLonger(window, span) {
@@ -444,8 +395,9 @@ function coversScope(wider, narrower) {
   return nameWords(wider).every((word) => words.includes(word));
 }
 
-// A longer window can block only its own scope or a scope it covers. When
-// rendering a chat, include its narrower limits on the shared meters too.
+// A longer window blocks a shorter window when the longer budget runs out
+// (0% left) for the same scope or a scope it covers. When rendering a chat,
+// include its narrower limits on the shared meters too.
 export function usableUsage(window, reading, now, activeScopes = null) {
   const raw = windowRemaining(window, now);
   const span = reportedSpan(window);
@@ -462,14 +414,7 @@ export function usableUsage(window, reading, now, activeScopes = null) {
     if (remaining.left === 0) {
       const resetsIn = available.left > 0 ? remaining.resetsIn : laterReset(available.resetsIn, remaining.resetsIn);
       available = { left: 0, resetsIn };
-      continue;
     }
-    if (longerScope !== scope || !(remaining.resetsIn > 0)) continue;
-    const pair = reading.measuredUsage?.[usagePairKey(window, longer)];
-    if (!pair?.sample || now >= pair.sample.expires || remaining.resetsIn !== pair.baseline.longReset - now) continue;
-    const left = remaining.left / pair.sample.rate;
-    if (left < available.left) available = { left, resetsIn: remaining.resetsIn, estimated: true };
-    else if (left === available.left) available = { ...available, resetsIn: laterReset(available.resetsIn, remaining.resetsIn) };
   }
   return available === raw ? raw : { ...available, rawLeft: raw.left };
 }

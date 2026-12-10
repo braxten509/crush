@@ -193,7 +193,7 @@ describe("the meters follow the shown chat's model after a change", () => {
     }
   });
 
-  it.each(["claude-code", "codex-cli"])("caps each %s account's five-hour allowance at what its week can still cover", async (kind) => {
+  it.each(["claude-code", "codex-cli"])("shows exact %s five-hour usage until its week runs out", async (kind) => {
     const limited = "second";
     await showChat(kind, limited);
     const svelte = await import("svelte");
@@ -217,8 +217,9 @@ describe("the meters follow the shown chat's model after a change", () => {
         ],
       });
       updateUsage("", "2026-12-06T09:50:00Z", 20, 40);
-      updateUsage(limited, "2026-12-06T09:50:00Z", 46, 94);
-      updateUsage(limited, "2026-12-06T09:55:00Z", 66, 98);
+      updateUsage(limited, "2026-12-06T09:50:00Z", 5, 10);
+      // An uneven step between polls (+1% 5h, +6% Weekly) must keep the reported 94% left.
+      updateUsage(limited, "2026-12-06T09:55:00Z", 6, 16);
 
       mounted = svelte.mount(AccountMeters, { target: document.body });
       svelte.flushSync();
@@ -226,11 +227,12 @@ describe("the meters follow the shown chat's model after a change", () => {
       const row = () => document.querySelector(`[data-kind="${kind}"] [data-account="${limited}"] ${fiveHour}`)?.textContent;
       const total = () => document.querySelector(`[data-provider-total="${kind}"] ${fiveHour}`)?.textContent;
       const top = () => panel.meterNow().meters.find((meter) => meter.id === "limit_5h");
-      expect(row()).toContain("~10%");
-      expect(total()).toContain("~90%");
-      expect(top()?.left).toBe(10);
+      expect(row()).toMatch(/\b94%/);
+      expect(row()).not.toContain("~");
+      expect(total()).toMatch(/\b174%/);
+      expect(top()?.left).toBe(94);
 
-      updateUsage(limited, "2026-12-06T09:59:00Z", 66, 100);
+      updateUsage(limited, "2026-12-06T09:59:00Z", 6, 100);
       svelte.flushSync();
       expect(row()).toMatch(/\b0%/);
       expect(total()).toMatch(/80%$/);

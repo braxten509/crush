@@ -729,6 +729,9 @@ func (r *acpRun) handleResponse(id string, msg rpcMessage) (done bool, err error
 			r.final, r.firstDone = msg.Result, true
 			return r.agyPromptAnswered()
 		}
+		if r.name == "commandcode" {
+			RefreshLimitsDuringTurn(r.ctx, r.m.Kind, r.m.Account)
+		}
 		r.stopSteer()
 		if err := r.emitPromptMarker(); err != nil {
 			return true, err
@@ -831,7 +834,8 @@ func (r *acpRun) handleUpdate(msg rpcMessage) error {
 		}
 		r.boundary = false
 	}
-	if params.Update.SessionUpdate == "tool_call" && (r.name == "agy" || r.name == "opencode" && r.m.Kind == config.TypeOpenCodeCLI) {
+	if params.Update.SessionUpdate == "tool_call" &&
+		(r.name == "agy" || r.name == "commandcode" || r.name == "opencode" && r.m.Kind == config.TypeOpenCodeCLI) {
 		RefreshLimitsDuringTurn(r.ctx, r.m.Kind, r.m.Account)
 	}
 	if (r.name == "opencode" || r.name == "agy") && params.Update.SessionUpdate == "usage_update" && params.Update.Size > 0 {

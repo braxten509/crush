@@ -33,3 +33,56 @@ func TestRefreshLimitsDuringTurnFetchesEveryCall(t *testing.T) {
 		return fetches.Load() >= 2
 	}, 5*time.Second, 50*time.Millisecond)
 }
+
+func TestCommandCodePublishesUsageDuringAndAfterReply(t *testing.T) {
+	kind := config.TypeCommandCodeCLI
+	var used atomic.Int32
+	used.Store(17)
+	t.Cleanup(SetLimitFetchersForTest(map[catwalk.Type]func(context.Context) ([]Limit, error){
+		kind: func(context.Context) ([]Limit, error) {
+			return []Limit{{Name: "5h", Used: float64(used.Load())}}, nil
+		},
+	}))
+
+	readings := make(chan float64, 2)
+	t.Cleanup(SubscribeLimits(func(updatedKind catwalk.Type, account string) {
+		if updatedKind == kind && account == "" {
+			if windows := Limits(kind, ""); len(windows) != 0 {
+				select {
+				case readings <- windows[0].Used:
+				case <-t.Context().Done():
+				}
+			}
+		}
+	}))
+	wantUsage := func(want float64) {
+		t.Helper()
+		select {
+		case got := <-readings:
+			require.Equal(t, want, got)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("usage reading %g was not published", want)
+		}
+	}
+
+	r := acpRun{
+		ctx: t.Context(), name: "commandcode", m: &Model{Kind: kind},
+		t:     Turn{Emit: func(Event) error { return nil }},
+		calls: make(map[string]*acpTool), stopSteer: func() {},
+	}
+	done, err, _ := r.handleLine("", rpcMessage{
+		Method: "session/update",
+		Params: []byte(`{"update":{"sessionUpdate":"tool_call","toolCallId":"read","title":"Read","status":"pending"}}`),
+	})
+	require.NoError(t, err)
+	require.False(t, done)
+	wantUsage(17)
+
+	used.Store(23)
+	done, err, _ = r.handleLine(acpPromptID, rpcMessage{
+		Result: []byte(`{"stopReason":"end_turn"}`),
+	})
+	require.NoError(t, err)
+	require.True(t, done)
+	wantUsage(23)
+}

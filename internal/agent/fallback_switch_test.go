@@ -11,10 +11,13 @@ import (
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
+	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/cliagent"
+	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/fallback"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/require"
 )
 
@@ -414,6 +417,55 @@ func TestEachPickedModelFollowsItsOwnList(t *testing.T) {
 	require.True(t, ok, "a sub-agent started on GPT follows GPT's list")
 	require.Equal(t, [2]string{"opus", "claude-2"}, [2]string{next.model.ModelCfg.Model, next.model.ModelCfg.Account})
 	require.Equal(t, "opus", task.Model)
+}
+
+// A sub-agent whose account ran out with nowhere to go ends at once as
+// failed, and its parent is told it is out of usage, instead of waiting for
+// the refill inside its run (owner, 2026-12-10).
+func TestSubAgentOutOfUsageFailsInsteadOfWaiting(t *testing.T) {
+	blocks := []config.FallbackBlock{useBlock(config.TypeCodexCLI, "", "gpt-5.6-sol")}
+	c, _ := fallbackCoordinator(t, blocks, map[string]float64{"codex-cli/": 100, "codex-cli/codex-2": 100}, nil)
+	c.cfg.Config().Options.Fallback.AccountsFirst = true
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	notified := make(chan string, 1)
+	c.mainAgent = &sessionRunFakeAgent{SessionAgent: c.mainAgent, run: func(_ context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+		select {
+		case notified <- call.Prompt:
+		default:
+		}
+		return fakeSessionReply(call, "received"), nil
+	}}
+	runs := pubsub.NewBroker[notify.RunComplete]()
+	t.Cleanup(runs.Shutdown)
+	c.runComplete = runs
+	parent, err := c.sessions.Create(ctx, "parent")
+	require.NoError(t, err)
+	child, err := c.sessions.CreateTaskSession(ctx, "worker", parent.ID, "worker")
+	require.NoError(t, err)
+	events := pubsub.NewBroker[Task]()
+	t.Cleanup(events.Shutdown)
+	h := &taskHub{c: c, dir: t.TempDir(), tasks: map[string]*Task{}, cancels: map[string]context.CancelFunc{}, events: events}
+	c.tasks = h
+	codex, ok := c.cfg.Config().Providers.Get(string(config.TypeCodexCLI))
+	require.True(t, ok)
+	worker := newMockAgent("codex", 4096, func(context.Context, SessionAgentCall) (*fantasy.AgentResult, error) {
+		return nil, errOut
+	})
+	_, err = h.start(ctx, func() {}, &Task{SessionID: parent.ID, ChildID: child.ID, Status: TaskRunning}, worker, Model{ModelCfg: fallbackModelOf(blocks[0])}, codex, "review")
+	require.NoError(t, err)
+
+	var result string
+	select {
+	case result = <-notified:
+	case <-ctx.Done():
+		t.Fatal("the sub-agent waited for a refill instead of failing")
+	}
+	_, status, ok := ParseTaskNotification(result)
+	require.True(t, ok)
+	require.Equal(t, string(TaskFailed), status)
+	require.Contains(t, result, "out of usage")
+	require.Contains(t, result, errOut.Error(), "the parent also sees the provider's own words")
 }
 
 // opusOrder is the owner's real order (2026-10-22): a list for Claude Opus

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/accounts"
@@ -26,15 +25,21 @@ const subAgentFallbackMoves = 6
 
 // subAgentNext is where a sub-agent goes after its account ran out: a new
 // agent on the block's model, or ok false when the order does not take it.
+// With ok false, a set err is what the sub-agent's run ends with instead of
+// the error it ran out with.
 type subAgentNext struct {
 	sub      SessionAgent
 	model    Model
 	provider config.ProviderConfig
+	err      error
 }
 
 // subAgentFallback asks the order of start (the model the sub-agent was
 // started on) where a sub-agent on cur goes after err, and makes the agent
-// there. It waits for a refill when the order says so.
+// there. A sub-agent never waits for a refill inside its run: that kept it
+// busy, and its parent woken by check-ins, for hours (owner, 2026-12-10).
+// When the order says to wait, the sub-agent fails at once, and its parent
+// is told it is out of usage and until when.
 func (h *taskHub) subAgentFallback(ctx context.Context, t *Task, start, cur config.SelectedModel, err error) (subAgentNext, bool) {
 	c := h.c
 	if agyNeedsSignIn(err) {
@@ -94,18 +99,9 @@ func (h *taskHub) subAgentFallback(ctx context.Context, t *Task, start, cur conf
 			}
 			return h.subAgentOn(ctx, t, order.Blocks[act.Block], fmt.Sprintf("Used a free refill on %s.", accounts.Label(cfg, act.Account.Kind, act.Account.ID)))
 		case fallback.Wait:
-			b := order.Blocks[act.Block]
-			to := fallback.BlockAccount(b, c.providerKind)
-			c.fallbackNotice(ctx, t.ChildID, fmt.Sprintf("%s %s. Waiting for %s to refill at %s.", accounts.Label(cfg, from.Kind, from.ID), why, accounts.Label(cfg, to.Kind, to.ID), act.Until.Local().Format("3:04 PM")))
-			timer := time.NewTimer(act.Until.Add(limitRetryDelay).Sub(c.fallback.clock()))
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return subAgentNext{}, false
-			case <-timer.C:
-			}
-			order = order.first(b)
-			continue
+			until := act.Until.Local().Format("Mon Jan 2, 3:04 PM")
+			c.fallbackNotice(ctx, t.ChildID, fmt.Sprintf("%s %s. Nothing in the fallback order has room until %s, so this sub-agent stopped.", accounts.Label(cfg, from.Kind, from.ID), why, until))
+			return subAgentNext{err: fmt.Errorf("out of usage: %s %s, and nothing in the fallback order has room until %s; continue it on another model or provider, or after that time: %w", accounts.Label(cfg, from.Kind, from.ID), why, until, err)}, false
 		}
 		return subAgentNext{}, false
 	}

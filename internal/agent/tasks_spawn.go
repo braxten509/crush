@@ -405,6 +405,9 @@ func (h *taskHub) startRun(ctx context.Context, release func(), t *Task, sub Ses
 		for range subAgentFallbackMoves {
 			next, ok := h.subAgentFallback(runCtx, t, start, cur, err)
 			if !ok {
+				if next.err != nil {
+					err = next.err
+				}
 				break
 			}
 			cur = next.model.ModelCfg

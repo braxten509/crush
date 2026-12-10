@@ -77,8 +77,8 @@ func cliModelCachePath() string {
 	if err != nil {
 		return ""
 	}
-	// Earlier caches did not record Codex image capabilities.
-	return filepath.Join(dir, "crush", "cli-models-v2.json")
+	// Earlier caches stored unfiltered Command Code models across all tiers.
+	return filepath.Join(dir, "crush", "cli-models-v3.json")
 }
 
 func readModelCache() map[string][]catwalk.Model {
@@ -450,7 +450,11 @@ func discoverCommandCode(ctx context.Context, bin string) ([]catwalk.Model, erro
 	if err != nil {
 		return nil, err
 	}
-	return commandCodeSessionModels(line)
+	models, err := commandCodeSessionModels(line)
+	if err != nil {
+		return nil, err
+	}
+	return filterCommandCodeModelsByPlan(ctx, models), nil
 }
 
 func commandCodeSessionModels(data []byte) ([]catwalk.Model, error) {

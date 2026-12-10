@@ -99,9 +99,20 @@ func (h *taskHub) subAgentFallback(ctx context.Context, t *Task, start, cur conf
 			}
 			return h.subAgentOn(ctx, t, order.Blocks[act.Block], fmt.Sprintf("Used a free refill on %s.", accounts.Label(cfg, act.Account.Kind, act.Account.ID)))
 		case fallback.Wait:
+			// The order may wait on a block even when a later one has room,
+			// so the lines name the wait, not "no room anywhere".
+			to := fallback.BlockAccount(order.Blocks[act.Block], c.providerKind)
+			fromName, waitsFor := accounts.Label(cfg, from.Kind, from.ID), "it"
+			if to != from {
+				waitsFor = accounts.Label(cfg, to.Kind, to.ID)
+			}
 			until := act.Until.Local().Format("Mon Jan 2, 3:04 PM")
-			c.fallbackNotice(ctx, t.ChildID, fmt.Sprintf("%s %s. Nothing in the fallback order has room until %s, so this sub-agent stopped.", accounts.Label(cfg, from.Kind, from.ID), why, until))
-			return subAgentNext{err: fmt.Errorf("out of usage: %s %s, and nothing in the fallback order has room until %s; continue it on another model or provider, or after that time: %w", accounts.Label(cfg, from.Kind, from.ID), why, until, err)}, false
+			c.fallbackNotice(ctx, t.ChildID, fmt.Sprintf("%s %s. The fallback order waits for %s to refill at %s, so this sub-agent stopped.", fromName, why, waitsFor, until))
+			lead := "out of usage"
+			if stopped {
+				lead = "stopped by a usage stop rule"
+			}
+			return subAgentNext{err: fmt.Errorf("%s: %s %s, and the fallback order waits for %s to refill at %s; continue it on another account or provider, or after that time: %w", lead, fromName, why, waitsFor, until, err)}, false
 		}
 		return subAgentNext{}, false
 	}

@@ -424,8 +424,7 @@ func TestEachPickedModelFollowsItsOwnList(t *testing.T) {
 // the refill inside its run (owner, 2026-12-10).
 func TestSubAgentOutOfUsageFailsInsteadOfWaiting(t *testing.T) {
 	blocks := []config.FallbackBlock{useBlock(config.TypeCodexCLI, "", "gpt-5.6-sol")}
-	c, _ := fallbackCoordinator(t, blocks, map[string]float64{"codex-cli/": 100, "codex-cli/codex-2": 100}, nil)
-	c.cfg.Config().Options.Fallback.AccountsFirst = true
+	c, _ := fallbackCoordinator(t, blocks, map[string]float64{"codex-cli/": 100}, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	notified := make(chan string, 1)

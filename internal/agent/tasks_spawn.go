@@ -402,11 +402,12 @@ func (h *taskHub) startRun(ctx context.Context, release func(), t *Task, sub Ses
 		// Out of usage: the order of the model it started on moves it,
 		// and it continues there.
 		start, cur := m.ModelCfg, m.ModelCfg
+		var outErr error
 		for range subAgentFallbackMoves {
 			next, ok := h.subAgentFallback(runCtx, t, start, cur, err)
 			if !ok {
 				if next.err != nil {
-					err = next.err
+					err, outErr = next.err, next.err
 				}
 				break
 			}
@@ -429,6 +430,11 @@ func (h *taskHub) startRun(ctx context.Context, release func(), t *Task, sub Ses
 			})
 		}
 		result, err = h.awaitChatMessages(runCtx, t.ID, result, err)
+		// A message sent to it meanwhile ran on the same spent account; its
+		// failure is that limit too, told with when it ends.
+		if outErr != nil && isUsageLimit(err) {
+			err = outErr
+		}
 		removeCheckIn()
 		h.finishRun(ctx, t, subAgentOutput(result), err)
 	}()

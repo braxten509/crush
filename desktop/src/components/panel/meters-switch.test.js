@@ -227,13 +227,13 @@ describe("the meters follow the shown chat's model after a change", () => {
       const total = () => document.querySelector(`[data-provider-total="${kind}"] ${fiveHour}`)?.textContent;
       const top = () => panel.meterNow().meters.find((meter) => meter.id === "limit_5h");
       expect(row()).toContain("~10%");
-      expect(total()).toContain("~45%");
+      expect(total()).toContain("~90%");
       expect(top()?.left).toBe(10);
 
       updateUsage(limited, "2026-12-06T09:59:00Z", 66, 100);
       svelte.flushSync();
       expect(row()).toMatch(/\b0%/);
-      expect(total()).toContain("40%");
+      expect(total()).toMatch(/80%$/);
       expect(top()?.left).toBe(0);
       accountMeters.hideTopLimits = true;
       expect(top()?.left).toBe(40);
@@ -241,11 +241,11 @@ describe("the meters follow the shown chat's model after a change", () => {
       vi.advanceTimersByTime(30_000);
       svelte.flushSync();
       expect(top()?.left).toBe(40);
-      expect(total()).toContain("40%");
+      expect(total()).toMatch(/80%$/);
       vi.advanceTimersByTime(30_000);
       svelte.flushSync();
       expect(top()?.left).toBe(90);
-      expect(total()).toContain("90%");
+      expect(total()).toMatch(/180%$/);
     } finally {
       if (mounted) svelte.unmount(mounted);
       vi.useRealTimers();
@@ -333,8 +333,9 @@ describe("the meters follow the shown chat's model after a change", () => {
       // Account 1 is at 100% left (0% used) with the soonest reset (10m) — must
       // be ignored for "more in". Account 2 is partly used (40% used = 60% left,
       // resets in 45m). Account 3 is empty (100% used = 0% left, resets in 2h).
-      // Combined 5h for Gemini = (100 + 60 + 0) / 3 = 53% left, more in 45m.
-      // Claude group has (100 + 0 + 50) / 3 = 50% left on Weekly.
+      // Summed 5h for Gemini = 100 + 60 + 0 = 160% left, more in 45m; its bar
+      // keeps to the share of everything the three accounts have (53%).
+      // The Claude group has 100 + 0 + 50 = 150% left on Weekly.
       h.routes.set("GET /v1/limits", {
         clis: [
           {
@@ -395,16 +396,16 @@ describe("the meters follow the shown chat's model after a change", () => {
 
       const cell = (id) => document.body.querySelector(`[data-meter="${id}"]`);
       expect(cell("limit_5h")?.querySelector(".label")?.textContent?.trim()).toBe("5H (TOTAL)");
-      expect(cell("limit_5h")?.querySelector(".value")?.textContent).toContain("53% left");
+      expect(cell("limit_5h")?.querySelector(".value")?.textContent).toContain("160% left");
       expect(cell("limit_5h")?.querySelector(".resets")?.textContent?.trim()).toBe("more in 45m");
       expect(cell("limit_weekly")?.querySelector(".label")?.textContent?.trim()).toBe("WEEK (TOTAL)");
-      expect(cell("limit_weekly")?.querySelector(".value")?.textContent).toContain("70% left");
+      expect(cell("limit_weekly")?.querySelector(".value")?.textContent).toContain("210% left");
       expect(cell("limit_weekly")?.querySelector(".resets")?.textContent?.trim()).toBe("more in 2d0h");
 
       // Switching the chat to AGY Claude totals the Claude group, not Gemini.
       sessions.byId.c = { id: "c", title: "Chat", updated_at: 2, model: { provider: "agy-cli", model: "claude-opus-5-5-high", account: "" } };
       svelte.flushSync();
-      expect(cell("limit_weekly")?.querySelector(".value")?.textContent).toContain("50% left");
+      expect(cell("limit_weekly")?.querySelector(".value")?.textContent).toContain("150% left");
       expect(cell("limit_weekly")?.querySelector(".resets")?.textContent?.trim()).toBe("more in 1d2h");
 
       // Turning the top-right switch off returns to the active account's single meter.

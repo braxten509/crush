@@ -22,10 +22,11 @@ describe("providerTotals with account stop rules", () => {
       stopRules: { "claude-code": { five_hour: 20, weekly: 10, mode: "any" } },
       now,
     });
-    // 5h: (60 - 20) / (100 - 20) = 40 / 80 = 50%
-    // Weekly: (50 - 10) / (100 - 10) = 40 / 90 = 44%
-    expect(withStopOnly[0].parts[0].left).toBe(50);
-    expect(withStopOnly[0].parts[1].left).toBe(44);
+    // Single account, so the raw sums equal the usable parts.
+    // 5h: 60 - 20 = 40
+    // Weekly: 50 - 10 = 40
+    expect(withStopOnly[0].parts[0].left).toBe(40);
+    expect(withStopOnly[0].parts[1].left).toBe(40);
 
     // Fallback holds back 25% (move_at_percent = 75). Larger than stop rule (20% / 10%),
     // so effective hold-back stays 25% rather than 25% + 20%.
@@ -39,10 +40,10 @@ describe("providerTotals with account stop rules", () => {
       stopRules: { "claude-code": { five_hour: 20, weekly: 10, mode: "any" } },
       now,
     });
-    // 5h: (60 - 25) / (100 - 25) = 35 / 75 = 47%
-    // Weekly: (50 - 25) / (100 - 25) = 25 / 75 = 33%
-    expect(withFallback[0].parts[0].left).toBe(47);
-    expect(withFallback[0].parts[1].left).toBe(33);
+    // 5h: 60 - 25 = 35
+    // Weekly: 50 - 25 = 25
+    expect(withFallback[0].parts[0].left).toBe(35);
+    expect(withFallback[0].parts[1].left).toBe(25);
   });
 
   it("only deducts under All mode once the other configured limits are at or below their floor", () => {

@@ -155,7 +155,7 @@ describe("account meters", () => {
     expect(picker.prunedRecent).toBeNull();
   });
 
-  it("totals signed-in accounts per provider out of 100%, including model groups and smallest fallback hold-back", () => {
+  it("sums what is left across signed-in accounts per provider, including model groups and smallest fallback hold-back", () => {
     const logins = [
       { id: "", kind: "claude-code", name: "Claude 1", signed_in: true },
       { id: "c2", kind: "claude-code", name: "Claude 2", signed_in: true },
@@ -194,19 +194,20 @@ describe("account meters", () => {
       { id: "claude-code", type: "claude-code" },
       { id: "agy-cli", type: "agy-cli" },
     ];
-    // Without fallback order: Claude 5h = 52/300 = 17%, Week = 180/300 = 60%.
+    // Without fallback order: Claude sums 0 + 0 + 52 = 52 (5h) and
+    // 91 + 21 + 68 = 180 (Week); the bars show 17% and 60% of all available.
     const plain = providerTotals({ accounts: logins, byKind, providers, now });
-    expect(plain[0].parts.map((p) => p?.left ?? null)).toEqual([17, 60, null]);
-    expect(plain[1].parts.map((p) => p?.left ?? null)).toEqual([80, 90, null]);
-    expect(plain[1].families.map((f) => [f.name, f.parts.map((p) => p?.left ?? null)])).toEqual([["Claude", [20, 25, null]]]);
+    expect(plain[0].parts.map((p) => p?.left ?? null)).toEqual([52, 180, null]);
+    expect(plain[1].parts.map((p) => p?.left ?? null)).toEqual([160, 180, null]);
+    expect(plain[1].families.map((f) => [f.name, f.parts.map((p) => p?.left ?? null)])).toEqual([["Claude", [40, 50, null]]]);
 
     // With fallback order on:
     // - Claude 1 has 65% used (35% reserve) in one list and 0 (no stop) in another -> smallest = 0% reserve.
     // - Claude 3 has 65% used (35% reserve) in one list and 80% used (20% reserve) in another -> smallest = 20% reserve.
-    //   Claude 5h usable: (0 + 0 + (52-20)) / (100 + 100 + 80) = 32 / 280 = 11%.
-    //   Claude Week usable: (91 + 21 + (68-20)) / 280 = 160 / 280 = 57%.
-    // - Agy 1 Claude Sonnet stops at 65% used (35% reserve), leaving Gemini untouched:
-    //   Agy Gemini stays 80% / 90%; Agy Claude 5h = ((100-35) + 40) / (65 + 100) = 105/165 = 64%.
+    //   Claude 5h sums (0 + 0 + (52-20)) = 32; Claude Week sums (91 + 21 + (68-20)) = 160.
+    // - Agy's Claude families keep the 65%-used (35% reserve) hold-back for account 1:
+    //   Agy Gemini sums to 160% 5h and 180% Week; the Claude family sums to
+    //   0 (account 1, Weekly exhausted) + 40 = 40 on 5h and 0 (account 1) + 50 = 50 on Week.
     const fallbackOrder = {
       on: true,
       blocks: [
@@ -226,9 +227,9 @@ describe("account meters", () => {
       ],
     };
     const withFallback = providerTotals({ accounts: logins, byKind, fallbackOrder, providers, now });
-    expect(withFallback[0].parts.map((p) => p?.left ?? null)).toEqual([11, 57, null]);
-    expect(withFallback[1].parts.map((p) => p?.left ?? null)).toEqual([80, 90, null]);
-    expect(withFallback[1].families.map((f) => [f.name, f.parts.map((p) => p?.left ?? null)])).toEqual([["Claude", [24, 30, null]]]);
+    expect(withFallback[0].parts.map((p) => p?.left ?? null)).toEqual([32, 160, null]);
+    expect(withFallback[1].parts.map((p) => p?.left ?? null)).toEqual([160, 180, null]);
+    expect(withFallback[1].families.map((f) => [f.name, f.parts.map((p) => p?.left ?? null)])).toEqual([["Claude", [40, 50, null]]]);
   });
 
   it("marks only the active chat's provider in Totals, even while checking", () => {

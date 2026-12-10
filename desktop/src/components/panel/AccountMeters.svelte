@@ -89,7 +89,7 @@
 {#snippet totalCell(part, span)}
   <div class="total-cell" data-usage-span={span}>
     {#if part}
-      <span class="bar"><span class="fill {part.level}" style:width="{part.left}%"></span></span>
+      <span class="bar"><span class="fill {part.level}" style:width="{part.bar ?? part.left}%"></span></span>
       <span class="pct {part.level}"><span class="room" aria-hidden="true">100%</span><span>{part.estimated ? "~" : ""}{part.left}%</span></span>
     {:else}
       <span class="pct none">–</span>

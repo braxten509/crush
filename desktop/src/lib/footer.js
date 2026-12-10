@@ -301,15 +301,19 @@ export function meterModel({ items = DEFAULT_FOOTER_ITEMS, session = null, limit
     for (let n = 2; ids.has(meterID); n++) meterID = `${id}:${windowName(window)}:${n}`;
     ids.add(meterID);
     const limitWords = windowWords(window, show(FOOTER.resets));
+    // Combined totals can read over 100% left: the number keeps the sum, the
+    // bar keeps to the share of everything available (bar, 0-100).
+    const fill = Math.max(0, Math.min(100, window.bar ?? window.left));
     meters.push({
       id: meterID,
       label: windowLabel(window),
       ...(window.total ? { labelNote: "(TOTAL)" } : {}),
-      left: window.left,
+      left: fill,
       text: `${windowPercent(window)} left`,
-      // Under 20 % left (sidebar.go:136-139).
-      warn: window.left < 20,
-      level: meterLevel(window.left),
+      // Under 20 % left (sidebar.go:136-139); a summed total warns once the
+      // accounts together hold under a fifth of what they could.
+      warn: fill < 20,
+      level: meterLevel(fill),
       resets: limitWords.resets,
     });
     lines.push(limitWords.resets ? `${limitWords.text} · ${limitWords.resets}` : limitWords.text);

@@ -336,12 +336,15 @@ function combineParts(entries) {
     sumLeft += Math.min(usable, allowance?.left ?? usable);
     sumMax += Math.max(0, 100 - reserve);
   }
-  const pct = sumMax > 0 ? Math.max(0, Math.min(100, Math.round((sumLeft / sumMax) * 100))) : 0;
-  return { left: pct, level: meterLevel(pct), ...(estimated ? { estimated } : {}) };
+  // The row shows the raw sum of what is left across accounts (may pass
+  // 100 %); the bar shows how much of everything available that is.
+  const bar = sumMax > 0 ? Math.max(0, Math.min(100, Math.round((sumLeft / sumMax) * 100))) : 0;
+  return { left: Math.round(sumLeft), bar, level: meterLevel(bar), ...(estimated ? { estimated } : {}) };
 }
 
-// Combined usage remaining per provider (0-100% of usable pool across signed-in
-// accounts), deducting the larger of each account's active fallback hold-back
+// Summed usage remaining per provider (the raw percent left added across
+// signed-in accounts, so a full pool of accounts reads over 100 %),
+// deducting the larger of each account's active fallback hold-back
 // and its stop-rule floor from each span, and totaling model sub-groups under
 // their provider as well.
 export function providerTotals({ accounts = [], byKind = {}, inUse = { kind: "", account: "" }, fallbackOrder = null, stopRules = null, providers = null, now = Date.now(), cliSignedIn = null } = {}) {
@@ -432,10 +435,11 @@ export function providerTotals({ accounts = [], byKind = {}, inUse = { kind: "",
   });
 }
 
-// Combined usage windows for the shown chat's provider and model (owner,
-// 2026-12-06): mirrors providerTotals' usable-pool math (reserving fallback
-// hold-backs and stop-rule floors) and records each window's soonest future
-// reset among signed-in accounts that are not already at 100% left ("more in").
+// Summed usage windows for the shown chat's provider and model (owner,
+// 2026-12-06): the same math as providerTotals (raw percent left added across
+// signed-in accounts, less each account's fallback hold-back and stop-rule
+// floor), recording each window's soonest future reset among signed-in
+// accounts that are not already at 100% left ("more in").
 export function modelTotalWindows({
   kind = "",
   model = "",
@@ -549,6 +553,7 @@ export function modelTotalWindows({
     out.push({
       name: bucket.name,
       left: combined.left,
+      bar: combined.bar,
       ...(combined.estimated ? { estimated: true } : {}),
       resetsIn: bucket.soonestReset,
       total: true,

@@ -231,6 +231,11 @@ func (c *coordinator) sendOnNewModel(ctx context.Context, entry *dispatchedAgent
 	if sel == nil {
 		return fantasy.NewTextErrorResponse("no model, provider or reasoning was given to move the subagent to")
 	}
+	acct, usageErr := c.checkSubAgentUsage(ctx, *sel, false)
+	if usageErr != nil {
+		return fantasy.NewTextErrorResponse(usageErr.Error())
+	}
+	sel.Account = acct
 	if err := c.setChatModel(ctx, entry.SessionID, *sel); err != nil {
 		return fantasy.NewTextErrorResponse("Failed to move the subagent: " + err.Error())
 	}

@@ -117,6 +117,9 @@ func (h *taskHub) spawn(req TaskRequest) (*Task, error) {
 			return nil, err
 		}
 	}
+	if selected.Account, err = h.c.checkSubAgentUsage(ctx, selected, req.Account != ""); err != nil {
+		return nil, err
+	}
 	var parentBranch string
 	if h.c != nil && h.c.sessions != nil && h.c.cfg != nil {
 		if chat, err := h.c.sessions.Get(ctx, req.Session); err == nil && chat.Branch != "" {

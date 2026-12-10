@@ -421,6 +421,13 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 			if override != nil {
 				runModel = *override
 			}
+			if acct, usageErr := c.checkSubAgentUsage(ctx, runModel, false); usageErr != nil {
+				return fantasy.NewTextErrorResponse(usageErr.Error()), nil
+			} else if acct != runModel.Account {
+				runModel.Account = acct
+				switched := runModel
+				override = &switched
+			}
 
 			parentSessionID := tools.GetSessionFromContext(ctx)
 			if parentSessionID == "" {
@@ -719,6 +726,7 @@ func (c *coordinator) agentSendTool() fantasy.AgentTool {
 			// Each pass either folds the message into a running turn or
 			// reopens a finished subagent. Losing a race to another follow-up
 			// that reopened it first means its new run takes the message.
+			usageChecked := false
 			for range 3 {
 				if current, ok := c.dispatched.Get(key); ok {
 					entry = current
@@ -744,6 +752,24 @@ func (c *coordinator) agentSendTool() fantasy.AgentTool {
 						return fantasy.NewTextErrorResponse("Failed to deliver message: " + err.Error()), nil
 					}
 					entry.awaitSettled(10 * time.Second)
+				}
+				if entry.running() {
+					continue
+				}
+				if !usageChecked {
+					usageChecked = true
+					if cur, ok := c.chatSelection(ctx, entry.SessionID); ok {
+						acct, usageErr := c.checkSubAgentUsage(ctx, cur, false)
+						if usageErr != nil {
+							return fantasy.NewTextErrorResponse(usageErr.Error()), nil
+						}
+						if acct != cur.Account {
+							cur.Account = acct
+							if setErr := c.setChatModel(ctx, entry.SessionID, cur); setErr != nil {
+								return fantasy.NewTextErrorResponse("Failed to deliver message: " + setErr.Error()), nil
+							}
+						}
+					}
 				}
 				reopened, err := c.reopen(ctx, entry, params.Message)
 				if err != nil {

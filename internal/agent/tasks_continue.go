@@ -206,14 +206,19 @@ func (h *taskHub) continueTask(req TaskRequest) (*Task, error) {
 			return nil, err
 		}
 	}
+	if req.chat == nil {
+		if selected.Account, err = h.c.checkSubAgentUsage(ctx, selected, req.Account != ""); err != nil {
+			return nil, err
+		}
+	}
 	readOnly := prev.ReadOnly || req.ReadOnly
 	mcp := prev.MCP || req.MCP
 	sub, m, err := h.subAgent(ctx, provider, model, selected, readOnly, mcp, prev.Dir)
 	if err != nil {
 		return nil, err
 	}
-	if switched {
-		// Its chat shows the model it now runs on.
+	if switched || selected.Account != prev.Account {
+		// Its chat shows the model and account it now runs on.
 		if choice, err := json.Marshal(selected); err == nil {
 			if _, err := h.c.sessions.SetModel(ctx, prev.ChildID, choice); err != nil {
 				slog.Warn("Could not save the worker's new model with its chat", "session_id", prev.ChildID, "error", err)

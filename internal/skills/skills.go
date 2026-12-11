@@ -313,7 +313,7 @@ func ToPromptXML(skills []*Skill) string {
 		sb.WriteString("  <skill>\n")
 		fmt.Fprintf(&sb, "    <name>%s</name>\n", escapeDirectoryMetadata(s.Name))
 		fmt.Fprintf(&sb, "    <description>%s</description>\n", escapeDirectoryMetadata(s.Description))
-		fmt.Fprintf(&sb, "    <location>%s</location>\n", escapeDirectoryMetadata(s.SkillFilePath))
+		fmt.Fprintf(&sb, "    <location>%s</location>\n", escapeDirectoryLocation(s.SkillFilePath))
 		if s.Builtin {
 			sb.WriteString("    <type>builtin</type>\n")
 		}
@@ -323,11 +323,56 @@ func ToPromptXML(skills []*Skill) string {
 	return sb.String()
 }
 
-// Native CLIs scan user input for dollar-prefixed skill commands before the
-// model sees it. Catalog examples must remain data, not trigger invocations.
-// XML decoding preserves the original metadata for readers.
+// Native CLIs scan user input for dollar- and slash-prefixed skill commands
+// before the model sees it. Catalog examples must remain data, not trigger
+// invocations. XML decoding preserves the original metadata for readers.
 func escapeDirectoryMetadata(value string) string {
+	return escapeSlashCommands(escapeDirectoryLocation(value))
+}
+
+func escapeDirectoryLocation(value string) string {
 	return strings.ReplaceAll(escape(value), "$", "&#36;")
+}
+
+// escapeSlashCommands escapes leading slashes on standalone command tokens
+// (such as "/prompter") in XML-escaped text without touching file paths or
+// ratios like "UI/UX".
+func escapeSlashCommands(s string) string {
+	if !strings.Contains(s, "/") {
+		return s
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '/' && isSlashCommandAt(s, i) {
+			sb.WriteString("&#47;")
+			continue
+		}
+		sb.WriteByte(s[i])
+	}
+	return sb.String()
+}
+
+func isSlashCommandAt(s string, i int) bool {
+	if i > 0 {
+		switch s[i-1] {
+		case ' ', '\t', '\n', '\r', '(', '[', '{', '`', ';':
+		default:
+			return false
+		}
+	}
+	j := i + 1
+	for j < len(s) && isSlashCommandChar(s[j]) {
+		j++
+	}
+	if j == i+1 {
+		return false
+	}
+	return j == len(s) || s[j] != '/'
+}
+
+func isSlashCommandChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
 }
 
 // FormatInvocation generates XML for a skill when invoked as a user command.

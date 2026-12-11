@@ -222,18 +222,17 @@ func cliReportsContext(t catwalk.Type) bool {
 }
 
 // openCodeModels asks the OpenCode CLI for one provider's catalogue, with
-// the metadata (name, context size, price) only --verbose prints. Zen's
-// free tier keeps the models that cost nothing; Go bills by plan and keeps
-// all of them.
+// its metadata (name, context size, price). Zen's free tier keeps the
+// models that cost nothing; Go bills by plan and keeps all of them.
 func openCodeModels(provider string, freeOnly bool) func(context.Context, string) ([]catwalk.Model, error) {
 	return func(ctx context.Context, bin string) ([]catwalk.Model, error) {
-		out, err := exec.CommandContext(ctx, bin, "models", provider, "--verbose").Output()
+		entries, err := openCodeEntries(ctx, bin, provider)
 		if err != nil {
 			return nil, err
 		}
 		var models []catwalk.Model
-		for _, entry := range openCodeCatalogue(string(out)) {
-			if freeOnly && (entry.Cost == nil || entry.Cost.Input != 0 || entry.Cost.Output != 0) {
+		for _, entry := range entries {
+			if freeOnly && !entry.Free {
 				continue
 			}
 			if entry.ID == "" || entry.Status == "deprecated" {
@@ -242,8 +241,8 @@ func openCodeModels(provider string, freeOnly bool) func(context.Context, string
 			model := catwalk.Model{
 				ID:               provider + "/" + entry.ID,
 				Name:             cmp.Or(entry.Name, entry.ID),
-				ContextWindow:    entry.Limit.Context,
-				DefaultMaxTokens: entry.Limit.Output,
+				ContextWindow:    entry.Context,
+				DefaultMaxTokens: entry.Output,
 			}
 			if model.ContextWindow <= 0 {
 				model.ContextWindow = 400_000
@@ -251,11 +250,8 @@ func openCodeModels(provider string, freeOnly bool) func(context.Context, string
 			if model.DefaultMaxTokens <= 0 {
 				model.DefaultMaxTokens = 32_000
 			}
-			if len(entry.Variants) > 0 {
-				levels := make([]string, 0, len(entry.Variants))
-				for level := range entry.Variants {
-					levels = append(levels, level)
-				}
+			if len(entry.Levels) > 0 {
+				levels := slices.Clone(entry.Levels)
 				slices.SortFunc(levels, func(a, b string) int {
 					return cmp.Compare(reasoningRank(a), reasoningRank(b))
 				})
@@ -269,6 +265,78 @@ func openCodeModels(provider string, freeOnly bool) func(context.Context, string
 		}
 		return models, nil
 	}
+}
+
+// openCodeModel is one model of an OpenCode catalogue, from either the
+// current model.list API or the older `models --verbose` output.
+type openCodeModel struct {
+	ID, Name, Status string
+	Levels           []string
+	Free             bool
+	Context, Output  int64
+}
+
+// openCodeEntries reads one provider's catalogue. OpenCode 2 serves it as
+// JSON through `opencode api model.list` (it dropped `models <provider>
+// --verbose`); older versions only have the verbose listing.
+func openCodeEntries(ctx context.Context, bin, provider string) ([]openCodeModel, error) {
+	// The call may start OpenCode's background service, which can keep
+	// the output pipe open; WaitDelay stops that from hanging the refresh.
+	cmd := exec.CommandContext(ctx, bin, "api", "model.list")
+	cmd.WaitDelay = 2 * time.Second
+	if out, err := cmd.Output(); err == nil {
+		var list struct {
+			Data []struct {
+				ID         string `json:"id"`
+				ProviderID string `json:"providerID"`
+				Name       string `json:"name"`
+				Status     string `json:"status"`
+				Enabled    *bool  `json:"enabled"`
+				Variants   []struct {
+					ID string `json:"id"`
+				} `json:"variants"`
+				Cost []struct {
+					Input  float64 `json:"input"`
+					Output float64 `json:"output"`
+				} `json:"cost"`
+				Limit struct {
+					Context int64 `json:"context"`
+					Output  int64 `json:"output"`
+				} `json:"limit"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(out, &list) == nil && list.Data != nil {
+			var models []openCodeModel
+			for _, m := range list.Data {
+				if m.ProviderID != provider || m.Enabled != nil && !*m.Enabled {
+					continue
+				}
+				model := openCodeModel{ID: m.ID, Name: m.Name, Status: m.Status, Free: len(m.Cost) > 0, Context: m.Limit.Context, Output: m.Limit.Output}
+				for _, c := range m.Cost {
+					model.Free = model.Free && c.Input == 0 && c.Output == 0
+				}
+				for _, v := range m.Variants {
+					model.Levels = append(model.Levels, v.ID)
+				}
+				models = append(models, model)
+			}
+			return models, nil
+		}
+	}
+	out, err := exec.CommandContext(ctx, bin, "models", provider, "--verbose").Output()
+	if err != nil {
+		return nil, err
+	}
+	var models []openCodeModel
+	for _, entry := range openCodeCatalogue(string(out)) {
+		model := openCodeModel{ID: entry.ID, Name: entry.Name, Status: entry.Status, Context: entry.Limit.Context, Output: entry.Limit.Output}
+		model.Free = entry.Cost != nil && entry.Cost.Input == 0 && entry.Cost.Output == 0
+		for level := range entry.Variants {
+			model.Levels = append(model.Levels, level)
+		}
+		models = append(models, model)
+	}
+	return models, nil
 }
 
 type openCodeEntry struct {

@@ -180,6 +180,10 @@ type acpRun struct {
 	steerURL      string
 	steerPassword string
 
+	// ccSteer hands Command Code queued messages through Crush's mod; nil
+	// when the mod could not be set up.
+	ccSteer *commandCodeSteer
+
 	// Markers (engine-design.md 5.11). prompts counts the prompts the
 	// native session holds: those session/load replays, then each
 	// session/prompt sent. Grok's marker is that count at the end of a
@@ -208,6 +212,15 @@ func runACPWith(ctx context.Context, m *Model, t Turn, name, bin string, args []
 			}
 		}
 	}
+	var ccSteer *commandCodeSteer
+	if name == "commandcode" && !t.NoTools && (t.Steer != nil || t.SteerInput != nil) {
+		var modArgs, env []string
+		if ccSteer, modArgs, env = newCommandCodeSteer(); ccSteer != nil {
+			defer ccSteer.close()
+			args = append(modArgs, args...)
+			t.Env = append(slices.Clone(t.Env), env...)
+		}
+	}
 	p, err := m.startTurnProc(t.NoTools, t.Env, bin, args...)
 	if err != nil {
 		return err
@@ -227,6 +240,14 @@ func runACPWith(ctx context.Context, m *Model, t Turn, name, bin string, args []
 		calls:    map[string]*acpTool{},
 		loading:  t.Resume != "",
 		steerIDs: map[string]string{},
+		ccSteer:  ccSteer,
+	}
+	if ccSteer != nil {
+		ccSteer.start(func(text string) {
+			if err := r.confirm(text); err != nil {
+				slog.Warn("Showing a message Command Code took in", "error", err)
+			}
+		})
 	}
 
 	stop := p.watchCancel(ctx, func() {
@@ -244,7 +265,7 @@ func runACPWith(ctx context.Context, m *Model, t Turn, name, bin string, args []
 	}})
 
 	r.stopSteer = func() {}
-	if name == "opencode" || name == "agy" {
+	if name == "opencode" || name == "agy" || ccSteer != nil {
 		r.stopSteer = r.pollSteer()
 	}
 	// AGY restarts steering while its turn goes on; stop the last one.
@@ -368,6 +389,19 @@ func (r *acpRun) pollSteer() func() {
 	if r.name == "agy" {
 		return pollSteerInputRetry(r.t, r.prompted.Load, func(text string, attachments []message.Attachment) bool {
 			return r.steerPrompt(text, withImagePaths(text, attachments))
+		})
+	}
+	if r.ccSteer != nil {
+		// Command Code takes it at its next tool call, or before it would
+		// stop; the mod says when, and only then is it shown as sent.
+		ready := func() bool { return r.prompted.Load() && r.ccSteer.ready.Load() }
+		return pollSteerInputRetry(r.t, ready, func(text string, attachments []message.Attachment) bool {
+			r.sent.add(text)
+			if !r.ccSteer.send(text, withImagePaths(text, attachments)) {
+				r.sent.take(text)
+				return false
+			}
+			return true
 		})
 	}
 	return pollSteerReady(r.t, r.prompted.Load, r.steer)

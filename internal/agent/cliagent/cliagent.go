@@ -528,18 +528,19 @@ func CanBackground(kind catwalk.Type) bool {
 	return kind == config.TypeClaudeCode || kind == config.TypeCodexCLI || kind == config.TypeOpenCodeCLI || kind == config.TypeOpenCodeZenCLI || kind == config.TypeAGYCLI
 }
 
-// SteersAnyTime reports whether a CLI folds a queued message into its
-// running turn at any step (OpenCode's own server takes it, Codex's
-// turn/steer cuts the reply it is writing short, AGY answers it once the
-// step it is on ends), not only while a tool runs.
 // ChoosesSession tells whether Crush names a new native session itself
 // ([Turn.NewSession]) instead of learning the name from the CLI.
 func ChoosesSession(kind catwalk.Type) bool {
 	return kind == config.TypeClaudeCode
 }
 
+// SteersAnyTime reports whether a CLI folds a queued message into its
+// running turn at any step (OpenCode's own server takes it, Codex's
+// turn/steer cuts the reply it is writing short, AGY answers it once the
+// step it is on ends, Command Code's loop takes it at its next tool call or
+// before it would stop), not only while a tool runs.
 func SteersAnyTime(kind catwalk.Type) bool {
-	return kind == config.TypeOpenCodeCLI || kind == config.TypeOpenCodeZenCLI || kind == config.TypeCodexCLI || kind == config.TypeAGYCLI
+	return kind == config.TypeOpenCodeCLI || kind == config.TypeOpenCodeZenCLI || kind == config.TypeCodexCLI || kind == config.TypeAGYCLI || kind == config.TypeCommandCodeCLI
 }
 
 // unprompted holds the handlers [OnUnprompted] registered, one per

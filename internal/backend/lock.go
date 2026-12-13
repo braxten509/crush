@@ -27,6 +27,8 @@ func (b *Backend) LockSession(ctx context.Context, workspaceID, sessionID, passw
 		if purgeErr := b.PurgeChatFromSearch(ctx, sessionID); purgeErr != nil {
 			return sess, purgeErr
 		}
+		// The background lock may have finished while search was compacting.
+		return o.App.Sessions.Get(ctx, sessionID)
 	}
 	return sess, err
 }

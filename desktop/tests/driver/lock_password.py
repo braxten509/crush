@@ -81,8 +81,12 @@ if nope:
     click_at(nope)
     time.sleep(0.6)
 
-click_at(rect(".composer textarea"))
-time.sleep(0.2)
+run('window.__probe.runAction("chat.new"); return true;')
+message = 'textarea[aria-label="Message"]'
+if not check(until(f"return !!document.querySelector({json.dumps(message)});"), "a new chat accepts a message"):
+    shot("new-chat")
+    finish()
+click_at(rect(message))
 type_in("Seed turn short")
 key("Return")
 check(until("return [...document.querySelectorAll('.slot:not(.parked) .timeline [data-kind=footer]')].length > 0 && !document.querySelector('.slot:not(.parked) .timeline .status');", 20),

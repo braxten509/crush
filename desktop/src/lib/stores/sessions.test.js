@@ -127,6 +127,17 @@ async function withList(...records) {
   await S.loadSessions();
 }
 
+it("keeps a completed lock when the earlier lock reply arrives late", async () => {
+  await withList(chat("s1"));
+  const pending = later();
+  h.routes.set("POST sessions/s1/lock", pending.promise);
+  const result = S.lockChat("s1");
+  await deliver(ev("session", "updated", chat("s1", { lock_state: "locked" })));
+  pending.resolve(chat("s1", { lock_state: "locking" }));
+  expect(await result).toBe(true);
+  expect(S.sessions.byId.s1.lock_state).toBe("locked");
+});
+
 describe("the live flag (1.5.3, LIST-012)", () => {
   it("keeps an open chat's status and activity when another folder's list loads", async () => {
     await withList(chat("s1", { has_unfinished_work: true }));

@@ -108,6 +108,7 @@ function storeSession(s, { fromEvent, since }) {
     }
   }
   const wasHidden = lockHidden(s.id);
+  if (stored?.lock_state !== next.lock_state) stamp(s.id, "lock");
   sessions.byId[s.id] = next;
   lockChanged(s.id, wasHidden);
 }
@@ -145,13 +146,24 @@ function lockChanged(sid, wasHidden) {
   }
 }
 
+// A completion event can beat the request's reply. Keep that event, but
+// still accept a completed reply if only the start event has arrived.
+async function applyLockReply(sid, request) {
+  const since = readStart();
+  const reply = await request();
+  const state = sessions.byId[sid]?.lock_state;
+  const completes = (state === "locking" && reply?.lock_state === "locked") ||
+    (state === "unlocking" && reply && (!reply.lock_state || reply.lock_state === "unlocked"));
+  if (!completes && changedSince(sid, "lock", since)) return;
+  upsertSession(reply, { fromEvent: true });
+}
+
 // Lock the chat (the lock box); an unlocked locked chat is locked again.
-// The engine answers at once with the chat marked locking. password opens
-// a closed vault; a wrong one answers "wrong_password" (shown under the
+// The password opens a closed vault; a wrong one answers "wrong_password" (shown under the
 // field, no toast).
 export async function lockChat(sid, { password = "" } = {}) {
   try {
-    upsertSession(await api.lockChat(sid, { password }), { fromEvent: true });
+    await applyLockReply(sid, () => api.lockChat(sid, { password }));
     return true;
   } catch (error) {
     if (error?.code === "wrong_password") return "wrong_password";
@@ -164,7 +176,7 @@ export async function lockChat(sid, { password = "" } = {}) {
 // turns it into a normal chat for good ("Stop locking this chat").
 export async function unlockChat(sid, { stop = false, password = "" } = {}) {
   try {
-    upsertSession(await api.unlockChat(sid, { stop, password }), { fromEvent: true });
+    await applyLockReply(sid, () => api.unlockChat(sid, { stop, password }));
     return true;
   } catch (error) {
     if (error?.code === "wrong_password") return "wrong_password";

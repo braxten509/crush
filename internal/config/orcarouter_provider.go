@@ -67,28 +67,35 @@ func IsOpenRouterProvider(pc ProviderConfig) bool {
 }
 
 // keepsWithoutModels reports whether a provider stays with no saved models:
-// OpenRouter and OrcaRouter take theirs from a catalog in the app, which
+// catalog providers take theirs from a catalog in the app, which
 // shows its "+" there.
 func keepsWithoutModels(pc ProviderConfig) bool {
-	return IsOpenRouterProvider(pc) || IsOrcaRouterProvider(pc)
+	return IsOpenRouterProvider(pc) || IsOrcaRouterProvider(pc) || IsObscurifyProvider(pc)
 }
 
-// addOrcaRouterProviders lists the OrcaRouter provider, keeping the saved
-// key, name, models and other settings, and fills in every OrcaRouter
-// account's endpoint. A disabled entry is left alone.
-func (c *Config) addOrcaRouterProviders() {
-	if cfg, _ := c.Providers.Get(OrcaRouterProviderID); !cfg.Disable {
-		cfg.Name = cmp.Or(cfg.Name, "OrcaRouter")
-		c.Providers.Set(OrcaRouterProviderID, cfg)
+// IsObscurifyProvider recognizes the built-in account, copies and custom names.
+func IsObscurifyProvider(pc ProviderConfig) bool {
+	if isNumberedProviderID(pc.ID, "obscurify") {
+		return true
+	}
+	u, err := url.Parse(pc.BaseURL)
+	return err == nil && strings.EqualFold(u.Hostname(), "obscurify.ai")
+}
+
+// addCatalogProvider keeps saved accounts and leaves model selection to "+ Add model".
+func (c *Config) addCatalogProvider(providerID, name, baseURL string, matches func(ProviderConfig) bool) {
+	if cfg, _ := c.Providers.Get(providerID); !cfg.Disable {
+		cfg.Name = cmp.Or(cfg.Name, name)
+		c.Providers.Set(providerID, cfg)
 	}
 	off := false
 	for id, pc := range c.Providers.Seq2() {
 		pc.ID = id
-		if pc.Disable || !IsOrcaRouterProvider(pc) {
+		if pc.Disable || !matches(pc) {
 			continue
 		}
 		pc.Type = catwalk.TypeCompletions
-		pc.BaseURL = cmp.Or(pc.BaseURL, orcaRouterBaseURL)
+		pc.BaseURL = cmp.Or(pc.BaseURL, baseURL)
 		pc.AutoDiscoverModels = &off
 		c.Providers.Set(id, pc)
 	}

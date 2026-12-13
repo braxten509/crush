@@ -15,9 +15,9 @@ func (c *controllerV1) catalogEndpoints() []apigen.Endpoint {
 			return c.backend.ProviderCatalog(r.Context(), r.PathValue("id"), r.PathValue("pid"))
 		}).
 			Summary("List a provider's catalog").
-			Description("Reads the model list of a configured OpenRouter or OrcaRouter account (an "+
+			Description("Reads the model list of a configured OpenRouter, Obscurify or OrcaRouter account (an "+
 				"OpenRouter account's provider and privacy preferences applied) and returns the "+
-				"models that can call tools as config entries ready to save under "+
+				"models as config entries ready to save under "+
 				"providers.<pid>.models.").
 			Tags("config").
 			PathParam("id", "Workspace ID").

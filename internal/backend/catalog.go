@@ -13,9 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/discover"
 )
 
-// ProviderCatalog lists the models a configured OpenRouter account (its own
-// preferences applied) or OrcaRouter account offers that can call tools,
-// for the app's "+ Add model" to save under it.
+// ProviderCatalog lists the models offered in "+ Add model" for this account.
 func (b *Backend) ProviderCatalog(ctx context.Context, workspaceID, providerID string) ([]catwalk.Model, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -31,6 +29,8 @@ func (b *Backend) ProviderCatalog(ctx context.Context, workspaceID, providerID s
 	switch {
 	case isOpenRouterProvider(p):
 		return discover.OpenRouterCatalog(ctx, p.BaseURL, p.APIKey, p.ExtraHeaders, ws.Cfg.Resolver())
+	case config.IsObscurifyProvider(p):
+		return discover.ObscurifyCatalog(ctx, p.BaseURL, p.ExtraHeaders, ws.Cfg.Resolver())
 	case config.IsOrcaRouterProvider(p):
 		return discover.OrcaRouterCatalog(ctx, p.BaseURL, p.APIKey, p.ExtraHeaders, ws.Cfg.Resolver())
 	}

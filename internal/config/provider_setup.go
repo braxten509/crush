@@ -131,7 +131,10 @@ func (c *Config) configureProvidersCached(ctx context.Context, env env.Env, reso
 		c.addTinfoilProviders(ctx)
 	}
 	if listOrcaRouter {
-		c.addOrcaRouterProviders()
+		c.addCatalogProvider(OrcaRouterProviderID, "OrcaRouter", orcaRouterBaseURL, IsOrcaRouterProvider)
+	}
+	if !testing.Testing() {
+		c.addCatalogProvider("obscurify", "Obscurify", "https://obscurify.ai/v1", IsObscurifyProvider)
 	}
 	if listCommandCode {
 		c.addCommandCodeProviders(ctx, resolver, s.catalog)
@@ -570,7 +573,7 @@ func (s *providerSetup) validateCustomProvider(id string, providerConfig *Provid
 		}
 	}
 
-	// OpenRouter's and OrcaRouter's models are saved from their catalog in
+	// Catalog models are saved from their catalog in
 	// the app, so they stay with none saved yet: the app shows a "+" there.
 	// Command Code stays even if its live model list hasn't loaded yet, so
 	// Settings → Accounts can still take its API key.

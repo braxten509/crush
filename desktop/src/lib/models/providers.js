@@ -116,6 +116,10 @@ export function isOrcaRouter(id, provider) {
   return host === "orcarouter.ai" || host.endsWith(".orcarouter.ai");
 }
 
+export function isObscurify(id, provider) {
+  return /^obscurify(-\d+)*$/.test(String(id ?? "")) || provider?.base_host === "obscurify.ai";
+}
+
 // A Command Code account, as the engine's config.IsCommandCodeProvider names
 // it: "commandcode", a copy of it ("commandcode-2", "commandcode-2-2"), or
 // any provider whose address is on commandcode.ai.
@@ -126,7 +130,7 @@ export function isCommandCode(id, provider) {
 }
 
 export const needsKeyFirst = (providerId, configured) =>
-  (keyFirstProvider(providerId) || isOrcaRouter(providerId, configured) || isCommandCode(providerId, configured)) &&
+  (keyFirstProvider(providerId) || isObscurify(providerId, configured) || isOrcaRouter(providerId, configured) || isCommandCode(providerId, configured)) &&
   !configured?.has_api_key &&
   !configured?.has_oauth;
 

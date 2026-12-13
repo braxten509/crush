@@ -108,7 +108,10 @@ function storeSession(s, { fromEvent, since }) {
     }
   }
   const wasHidden = lockHidden(s.id);
-  if (stored?.lock_state !== next.lock_state) stamp(s.id, "lock");
+  if (stored?.lock_state !== next.lock_state) {
+    stamp(s.id, "lock");
+    if (next.lock_state === "locking") watchLock(s.id);
+  }
   sessions.byId[s.id] = next;
   lockChanged(s.id, wasHidden);
 }
@@ -124,6 +127,24 @@ export const HIDDEN_LOCK = new Set(["locking", "locked", "unlocking", "relock"])
 // lockHidden: the chat shows the locked page.
 export function lockHidden(sid) {
   return HIDDEN_LOCK.has(sessions.byId[sid]?.lock_state ?? "");
+}
+
+// Lock changes don't advance updated_at, so ordinary reads can lose to
+// the initial locking event forever if the completion event is missed.
+function watchLock(sid) {
+  const since = readStart();
+  const pending = () => sessions.byId[sid]?.lock_state === "locking" && !changedSince(sid, "lock", since);
+  async function check() {
+    if (!pending()) return;
+    const record = await api.getSession(sid).catch(() => null);
+    if (!pending()) return;
+    if (record?.id === sid && record.lock_state === "locked") {
+      upsertSession(record, { fromEvent: true });
+      return;
+    }
+    setTimeout(check, 1000);
+  }
+  setTimeout(check, 1000);
 }
 
 const lockHooks = [];

@@ -127,6 +127,24 @@ async function withList(...records) {
   await S.loadSessions();
 }
 
+it("recovers a finished lock without a completion event or a newer timestamp", async () => {
+  await withList(chat("s1"));
+  const locking = chat("s1", { lock_state: "locking" });
+  h.routes.set("POST sessions/s1/lock", locking);
+  h.routes.set("GET sessions/s1", locking);
+  vi.useFakeTimers();
+  try {
+    await S.lockChat("s1");
+    await vi.runOnlyPendingTimersAsync();
+    expect(S.sessions.byId.s1.lock_state).toBe("locking");
+    h.routes.set("GET sessions/s1", chat("s1", { lock_state: "locked" }));
+    await vi.runOnlyPendingTimersAsync();
+    expect(S.sessions.byId.s1.lock_state).toBe("locked");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("keeps a completed lock when the earlier lock reply arrives late", async () => {
   await withList(chat("s1"));
   const pending = later();

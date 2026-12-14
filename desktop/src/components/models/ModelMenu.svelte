@@ -29,6 +29,7 @@
   import { buildGroups, levelTitle, selectedModelOf } from "../../lib/models/groups.js";
   import { effortShown, isCurrent, menuGroups, RECENT, searchRows, startGroup } from "../../lib/models/menu.js";
   import { coderModel, modelData, refreshModels, watchModels } from "../../lib/models/store.svelte.js";
+  import { isTrustedRouter } from "../../lib/models/providers.js";
   import { addableProviders, cheapestHostOn, hostSwitches, qualityFloorOn, savedWithout, zdrSwitch, zeroDataRetentionOn } from "../../lib/models/openrouter.js";
   import { openDialog } from "../../lib/dialogs.js";
   import { shortUnavailable, unavailableReason } from "../../lib/availability.js";
@@ -170,12 +171,45 @@
   const searching = $derived(query.trim() !== "");
   const rows = $derived(searching ? searchRows(built.items, query) : (shownGroup?.items ?? []));
   const levels = $derived(effortShown(rows, current) ? (coder.info?.reasoning_levels ?? []) : []);
-  const trustedHosts = $derived(effortShown(rows, current) ? coder.info?.trustedHosts ?? [] : []);
+  const trustedAccount = $derived(current && isTrustedRouter(current.provider, modelData.cfg?.providers.get(current.provider)) ? current.provider : "");
+  const showHosts = $derived(trustedAccount && effortShown(rows, current));
+  let hostCatalog = $state.raw(null);
+  let hostsOpen = $state(false);
+  let hostButton = $state(null);
+
+  // One fresh catalog per menu and account. A late response from another
+  // account must never replace the choices for the current one.
+  $effect(() => {
+    const id = trustedAccount;
+    hostCatalog = null;
+    if (!id) return;
+    let active = true;
+    api.providerCatalog(id).then((models) => {
+      if (active) hostCatalog = Array.isArray(models) ? models : false;
+    }).catch(() => {
+      if (active) hostCatalog = false;
+    });
+    return () => { active = false; };
+  });
+  const trustedHosts = $derived(hostCatalog
+    ? hostCatalog.find((m) => m.id === current?.model)?.options?.provider_options?.trustedrouter_hosts ?? []
+    : coder.info?.trustedHosts ?? []);
   const pinKey = $derived(`${current?.provider}:${current?.model}`);
   const pinnedHost = $derived(modelData.cfg?.trustedrouter_pins?.[pinKey] ?? "");
+  const missingHost = $derived(hostCatalog && pinnedHost && !trustedHosts.includes(pinnedHost));
   let savingHost = $state(false);
 
+  $effect(() => {
+    if (!showHosts) hostsOpen = false;
+  });
+
+  function closeHosts() {
+    hostsOpen = false;
+    hostButton?.focus();
+  }
+
   async function pickHost(host) {
+    closeHosts();
     if (savingHost || host === pinnedHost) return;
     savingHost = true;
     try {
@@ -431,7 +465,7 @@
     if (!fallback.loaded) loadFallback();
     if (!cliState.loaded) loadCLIState();
     const unbind = [
-      bindKey("menu", "Escape", () => (removing ? (removing = null) : close(), true)),
+      bindKey("menu", "Escape", () => (hostsOpen ? closeHosts() : removing ? (removing = null) : close(), true)),
       bindKey("menu", "ArrowDown", () => step(1)),
       bindKey("menu", "ArrowUp", () => step(-1)),
       bindKey("menu", "ArrowLeft", () => (["search", "size"].includes(columnOf(document.activeElement)) ? false : moveAcross(-1))),
@@ -447,6 +481,7 @@
     // A press outside closes; the model button's own click toggles it. A click in
     // a sheet over the menu is the sheet's own.
     const down = (event) => {
+      if (hostsOpen && !event.target?.closest?.('[data-column="provider"]')) hostsOpen = false;
       if (removing && !event.target?.closest?.(".remove-menu")) removing = null;
       if (box?.contains(event.target) || menu.anchor?.contains(event.target)) return;
       if (dialogs.length > 0) return;
@@ -611,13 +646,30 @@
         </div>
       </div>
     {/if}
-    {#if trustedHosts.length}
+    {#if showHosts}
       <div class="effort" class:saving={savingHost} data-column="provider">
-        <h3 class="label section-head"><span>Provider · E2EE</span>{#if savingHost}<span class="saving-text">Saving…</span>{/if}</h3>
-        <div class="levels hosts" role="radiogroup" aria-label="Provider">
-          {#each ["", ...trustedHosts] as host (host)}
-            <button type="button" class="level" role="radio" data-stop disabled={savingHost} aria-checked={host === pinnedHost} onclick={() => pickHost(host)}>{host || "Any verified"}</button>
-          {/each}
+        <h3 class="label section-head">
+          <span>Provider · E2EE</span>
+          {#if savingHost}<span class="saving-text">Saving…</span>
+          {:else if hostCatalog === null}<span class="saving-text">Refreshing…</span>
+          {:else if hostCatalog === false}<span class="saving-text">Refresh failed</span>
+          {:else if !trustedHosts.length}<span class="saving-text">None available</span>{/if}
+        </h3>
+        <div class="pick">
+          {#if hostsOpen}
+            <div class="accounts hosts" role="listbox" aria-label="Provider">
+              {#each ["", ...trustedHosts] as host (host)}
+                <button type="button" class="option" role="option" data-stop aria-selected={host === pinnedHost} onclick={() => pickHost(host)}>
+                  <span class="name">{host || "Any verified"}</span>
+                  {#if host === pinnedHost}<span class="check" aria-hidden="true"><Icon name="check" size={14} /></span>{/if}
+                </button>
+              {/each}
+            </div>
+          {/if}
+          <button type="button" class="drop" data-stop bind:this={hostButton} disabled={savingHost} aria-haspopup="listbox" aria-expanded={hostsOpen} onclick={() => (hostsOpen = !hostsOpen)}>
+            <span class="name">{pinnedHost || "Any verified"}{missingHost ? " (unavailable)" : ""}</span>
+            <Icon name="caret" size={10} />
+          </button>
         </div>
       </div>
     {/if}
@@ -711,9 +763,12 @@
     max-height: calc(480 * var(--px));
   }
   .group,
-  .model,
-  .hosts {
+  .model {
     overflow-x: auto;
+  }
+  .hosts {
+    max-height: min(30vh, calc(216 * var(--px)));
+    overflow-y: auto;
   }
   .level {
     font: inherit;

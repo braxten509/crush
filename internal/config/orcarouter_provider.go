@@ -70,7 +70,7 @@ func IsOpenRouterProvider(pc ProviderConfig) bool {
 // catalog providers take theirs from a catalog in the app, which
 // shows its "+" there.
 func keepsWithoutModels(pc ProviderConfig) bool {
-	return IsOpenRouterProvider(pc) || IsOrcaRouterProvider(pc) || IsObscurifyProvider(pc)
+	return IsTrustedRouterProvider(pc) || IsOpenRouterProvider(pc) || IsOrcaRouterProvider(pc) || IsObscurifyProvider(pc)
 }
 
 // IsObscurifyProvider recognizes the built-in account, copies and custom names.
@@ -96,6 +96,9 @@ func (c *Config) addCatalogProvider(providerID, name, baseURL string, matches fu
 		}
 		pc.Type = catwalk.TypeCompletions
 		pc.BaseURL = cmp.Or(pc.BaseURL, baseURL)
+		if IsTrustedRouterProvider(pc) {
+			pc.BaseURL = TrustedRouterURL
+		}
 		pc.AutoDiscoverModels = &off
 		c.Providers.Set(id, pc)
 	}

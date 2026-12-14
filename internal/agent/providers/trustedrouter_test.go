@@ -1,0 +1,53 @@
+package providers
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"charm.land/catwalk/v3/pkg/catwalk"
+	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/stretchr/testify/require"
+)
+
+type trustedTransport func(*http.Request) (*http.Response, error)
+
+func (f trustedTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestTrustedRouterPinnedRequest(t *testing.T) {
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	hits := 0
+	http.DefaultTransport = trustedTransport(func(r *http.Request) (*http.Response, error) {
+		hits++
+		defer r.Body.Close()
+		require.Equal(t, config.TrustedRouterURL+"/chat/completions", r.URL.String())
+		var data struct {
+			Provider struct {
+				Privacy  string   `json:"min_privacy"`
+				Only     []string `json:"only"`
+				Fallback *bool    `json:"allow_fallbacks"`
+			}
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&data))
+		require.Equal(t, "confidential", data.Provider.Privacy)
+		require.Equal(t, []string{"safe"}, data.Provider.Only)
+		require.NotNil(t, data.Provider.Fallback)
+		require.False(t, *data.Provider.Fallback)
+		return &http.Response{StatusCode: 307, Header: http.Header{"Location": {"https://ordinary.invalid/"}}, Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil
+	})
+	m := catwalk.Model{ID: "mixed"}
+	m.Options.ProviderOptions = map[string]any{"trustedrouter_host": "safe"}
+	p := config.ProviderConfig{ID: "trustedrouter-2", BaseURL: "https://ordinary.invalid", APIKey: "dummy", Models: []catwalk.Model{m}, ExtraBody: map[string]any{"provider": map[string]string{"min_privacy": "none"}}}
+	b := Builder{Config: config.NewTestStore(&config.Config{Options: &config.Options{}})}
+	provider, err := b.Provider(p, config.SelectedModel{Provider: p.ID, Model: m.ID}, false)
+	require.NoError(t, err)
+	lm, err := provider.LanguageModel(t.Context(), m.ID)
+	require.NoError(t, err)
+	_, err = lm.Generate(t.Context(), fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("hello")}})
+	require.Error(t, err)
+	require.Positive(t, hits)
+}

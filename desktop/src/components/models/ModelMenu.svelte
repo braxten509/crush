@@ -170,6 +170,31 @@
   const searching = $derived(query.trim() !== "");
   const rows = $derived(searching ? searchRows(built.items, query) : (shownGroup?.items ?? []));
   const levels = $derived(effortShown(rows, current) ? (coder.info?.reasoning_levels ?? []) : []);
+  const trustedHosts = $derived(effortShown(rows, current) ? coder.info?.trustedHosts ?? [] : []);
+  let savingHost = $state(false);
+
+  async function pickHost(host) {
+    if (savingHost || host === coder.info?.trustedHost) return;
+    const { provider, model } = current;
+    savingHost = true;
+    try {
+      const raw = await api.config();
+      const models = raw?.providers?.[provider]?.models;
+      const options = models?.find((m) => m.id === model)?.options?.provider_options;
+      if (!options?.trustedrouter_hosts || (host && !options.trustedrouter_hosts.includes(host))) {
+        throw new Error("That provider is no longer available.");
+      }
+      if (host) options.trustedrouter_host = host;
+      else delete options.trustedrouter_host;
+      await api.setConfig(SCOPE.global, `providers.${provider}.models`, models);
+      await refreshModels();
+    } catch (error) {
+      notify("error", error?.message ?? String(error));
+    } finally {
+      savingHost = false;
+    }
+  }
+
   const sizeModel = $derived(current?.provider === "local-gguf" && effortShown(rows, current) ? current.model : "");
   const size = $derived(sizeModel ? local.sizes?.[sizeModel] : null);
   const sizeValue = $derived(dragging ?? (size?.choice ? Math.min(size.choice, size.max) : size?.max ?? 0));
@@ -367,7 +392,7 @@
 
   // Arrow keys move between the rows of a column (the groups, the models and
   // the effort levels), ← → between those columns in that order.
-  const COLUMNS = ["groups", "models", "effort"];
+  const COLUMNS = ["groups", "models", "effort", "provider"];
   const nextColumn = (from, delta) => COLUMNS[(COLUMNS.indexOf(from) + delta + COLUMNS.length) % COLUMNS.length];
   function columnOf(element) {
     return element?.closest?.("[data-column]")?.dataset.column ?? "";
@@ -591,6 +616,16 @@
         </div>
       </div>
     {/if}
+    {#if trustedHosts.length}
+      <div class="effort" class:saving={savingHost} data-column="provider">
+        <h3 class="label section-head"><span>Provider · E2EE</span>{#if savingHost}<span class="saving-text">Saving…</span>{/if}</h3>
+        <div class="levels hosts" role="radiogroup" aria-label="Provider">
+          {#each ["", ...trustedHosts] as host (host)}
+            <button type="button" class="level" role="radio" data-stop disabled={savingHost} aria-checked={host === coder.info.trustedHost} onclick={() => pickHost(host)}>{host || "Any verified"}</button>
+          {/each}
+        </div>
+      </div>
+    {/if}
     {#if removing}
       <div class="remove-menu" role="menu" style:left="{removing.left}px" style:top="{removing.top}px">
         <button type="button" class="option" role="menuitem" onclick={() => remove(removing.item)}>Remove</button>
@@ -682,6 +717,9 @@
   }
   .group,
   .model,
+  .hosts {
+    overflow-x: auto;
+  }
   .level {
     font: inherit;
     color: inherit;

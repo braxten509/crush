@@ -27,6 +27,8 @@ func (b *Backend) ProviderCatalog(ctx context.Context, workspaceID, providerID s
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	switch {
+	case config.IsTrustedRouterProvider(p):
+		return discover.TrustedRouterCatalog(ctx)
 	case isOpenRouterProvider(p):
 		return discover.OpenRouterCatalog(ctx, p.BaseURL, p.APIKey, p.ExtraHeaders, ws.Cfg.Resolver())
 	case config.IsObscurifyProvider(p):

@@ -54,6 +54,11 @@ function pickModel(model) {
   const flat = flatModel(model);
   const out = {};
   for (const key of MODEL_FIELDS) if (flat?.[key] !== undefined) out[key] = structuredClone(flat[key]);
+  const options = model?.options?.provider_options;
+  if (Array.isArray(options?.trustedrouter_hosts)) {
+    out.trustedHosts = options.trustedrouter_hosts.filter((host) => typeof host === "string" && host);
+    out.trustedHost = typeof options.trustedrouter_host === "string" ? options.trustedrouter_host : "";
+  }
   return out;
 }
 
@@ -116,6 +121,10 @@ export function isOrcaRouter(id, provider) {
   return host === "orcarouter.ai" || host.endsWith(".orcarouter.ai");
 }
 
+export function isTrustedRouter(id, provider) {
+  return /^trustedrouter(-\d+)*$/.test(id) || /(^|\.)(trustedrouter|nytokenexchange)\.com$/i.test(provider?.base_host);
+}
+
 export function isObscurify(id, provider) {
   return /^obscurify(-\d+)*$/.test(String(id ?? "")) || provider?.base_host === "obscurify.ai";
 }
@@ -130,7 +139,7 @@ export function isCommandCode(id, provider) {
 }
 
 export const needsKeyFirst = (providerId, configured) =>
-  (keyFirstProvider(providerId) || isObscurify(providerId, configured) || isOrcaRouter(providerId, configured) || isCommandCode(providerId, configured)) &&
+  (keyFirstProvider(providerId) || isTrustedRouter(providerId, configured) || isObscurify(providerId, configured) || isOrcaRouter(providerId, configured) || isCommandCode(providerId, configured)) &&
   !configured?.has_api_key &&
   !configured?.has_oauth;
 

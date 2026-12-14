@@ -163,7 +163,7 @@ func (c *ProviderConfig) MissingKey(resolver VariableResolver) bool {
 	if IsCLIProviderType(c.Type) || c.OAuthToken != nil || c.HasAPIKey(resolver) {
 		return false
 	}
-	return c.APIKey != "" || c.ID == CodexAPIProviderID || IsTinfoilProvider(*c) || IsOrcaRouterProvider(*c) || IsObscurifyProvider(*c) || IsCommandCodeProvider(*c)
+	return c.APIKey != "" || c.ID == CodexAPIProviderID || IsTrustedRouterProvider(*c) || IsTinfoilProvider(*c) || IsOrcaRouterProvider(*c) || IsObscurifyProvider(*c) || IsCommandCodeProvider(*c)
 }
 
 // TestConnection checks that the provider accepts its API key. See

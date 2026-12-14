@@ -3,7 +3,7 @@
 // menu; "+ Add model" under them opens a sheet that searches the account's
 // catalog (GET …/providers/{id}/catalog, the account's preferences applied).
 // OrcaRouter works the same way (owner, 2026-10-27).
-import { flatModel, isCommandCode, isObscurify, isOrcaRouter } from "./providers.js";
+import { flatModel, isCommandCode, isObscurify, isOrcaRouter, isTrustedRouter } from "./providers.js";
 
 // OpenRouter: type "openrouter" from an engine before v0.100.0. Catwalk v3
 // gives it the endpoint type "completions", so from v0.100.0 on it is known
@@ -15,7 +15,7 @@ const isOpenRouter = (id, p) => p?.type === "openrouter" || id === "openrouter";
 // models: [{id, name}].
 export function addableProviders(cfg) {
   const out = [];
-  for (const [id, p] of cfg?.providers ?? []) if ((isOpenRouter(id, p) || isOrcaRouter(id, p) || isObscurify(id, p)) && !p.disable) out.push({ id, name: p.name || id });
+  for (const [id, p] of cfg?.providers ?? []) if ((isOpenRouter(id, p) || isTrustedRouter(id, p) || isOrcaRouter(id, p) || isObscurify(id, p)) && !p.disable) out.push({ id, name: p.name || id });
   return out;
 }
 

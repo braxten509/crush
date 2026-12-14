@@ -14,6 +14,9 @@ import (
 	"github.com/charmbracelet/crush/internal/config/resolve"
 )
 
+// TrustedRouterURL accepts only confidential inference requests.
+const TrustedRouterURL = "https://api.confidential.nytokenexchange.com/v1"
+
 // Endpoint is what TestConnection needs to know about a configured
 // provider. APIKey and BaseURL may be unresolved templates.
 type Endpoint struct {
@@ -102,6 +105,10 @@ func connectionTestRequest(e Endpoint, apiKey string, resolver resolve.VariableR
 	}
 
 	switch {
+	case e.BaseURL == TrustedRouterURL:
+		// The catalog is public. Check the key without sending any chat content.
+		headers["Authorization"] = "Bearer " + apiKey
+		return "https://api.trustedrouter.com/v1/key", headers, false, nil
 	case is("", catwalk.InferenceProviderMiniMax, catwalk.InferenceProviderMiniMaxChina):
 		// NOTE: MiniMax has no good endpoint we can use to validate the API key.
 		return "", nil, true, nil

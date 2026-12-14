@@ -68,7 +68,7 @@ var legacySDKTypes = map[catwalk.Type]string{
 // determined by the catwalk type, which describes the API endpoint format
 // the model speaks and so the key its provider options are read from.
 func servingProvider(providerCfg config.ProviderConfig, model catwalk.Model) string {
-	if config.IsTinfoilProvider(providerCfg) {
+	if config.IsTinfoilProvider(providerCfg) || config.IsTrustedRouterProvider(providerCfg) {
 		return openaicompat.Name
 	}
 	switch providerCfg.ID {
@@ -432,6 +432,32 @@ func (b Builder) Provider(providerCfg config.ProviderConfig, model config.Select
 // endpoint. It picks the SDK the same way servingProvider picks the key of
 // the call's options, so the two always agree.
 func (b Builder) buildProvider(providerCfg config.ProviderConfig, model config.SelectedModel, isSubAgent bool, wireType catwalk.Type) (fantasy.Provider, error) {
+	if config.IsTrustedRouterProvider(providerCfg) {
+		// Pin the confidential-only endpoint and reject redirects, including
+		// retries to the ordinary API. Never inherit weaker routing options.
+		key, err := b.Config.Resolve(providerCfg.APIKey)
+		if err != nil {
+			return nil, err
+		}
+		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		routing := map[string]any{"min_privacy": "confidential"}
+		for _, entry := range providerCfg.Models {
+			if entry.ID != model.Model {
+				continue
+			}
+			if value, ok := entry.Options.ProviderOptions["trustedrouter_host"]; ok {
+				host, ok := value.(string)
+				if !ok || strings.TrimSpace(host) == "" || strings.Contains(host, ",") {
+					return nil, fmt.Errorf("invalid TrustedRouter provider for %s", model.Model)
+				}
+				routing["only"] = []string{host}
+				routing["allow_fallbacks"] = false
+			}
+			break
+		}
+		body := map[string]any{"provider": routing}
+		return b.buildOpenaiCompatProvider(config.TrustedRouterURL, key, nil, body, providerCfg.ID, isSubAgent, catwalk.TypeCompletions, client)
+	}
 	if providerCfg.ID == config.AbacusProviderID {
 		return b.buildAbacusProvider(providerCfg, model)
 	}

@@ -134,6 +134,7 @@ func (c *Config) configureProvidersCached(ctx context.Context, env env.Env, reso
 		c.addCatalogProvider(OrcaRouterProviderID, "OrcaRouter", orcaRouterBaseURL, IsOrcaRouterProvider)
 	}
 	if !testing.Testing() {
+		c.addCatalogProvider("trustedrouter", "TrustedRouter", TrustedRouterURL, IsTrustedRouterProvider)
 		c.addCatalogProvider("obscurify", "Obscurify", "https://obscurify.ai/v1", IsObscurifyProvider)
 	}
 	if listCommandCode {

@@ -441,19 +441,12 @@ func (b Builder) buildProvider(providerCfg config.ProviderConfig, model config.S
 		}
 		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		routing := map[string]any{"min_privacy": "confidential"}
-		for _, entry := range providerCfg.Models {
-			if entry.ID != model.Model {
-				continue
+		if host := b.Config.Config().TrustedRouterPins[providerCfg.ID+":"+model.Model]; host != "" {
+			if strings.TrimSpace(host) == "" || strings.Contains(host, ",") {
+				return nil, fmt.Errorf("invalid TrustedRouter provider for %s", model.Model)
 			}
-			if value, ok := entry.Options.ProviderOptions["trustedrouter_host"]; ok {
-				host, ok := value.(string)
-				if !ok || strings.TrimSpace(host) == "" || strings.Contains(host, ",") {
-					return nil, fmt.Errorf("invalid TrustedRouter provider for %s", model.Model)
-				}
-				routing["only"] = []string{host}
-				routing["allow_fallbacks"] = false
-			}
-			break
+			routing["only"] = []string{host}
+			routing["allow_fallbacks"] = false
 		}
 		body := map[string]any{"provider": routing}
 		return b.buildOpenaiCompatProvider(config.TrustedRouterURL, key, nil, body, providerCfg.ID, isSubAgent, catwalk.TypeCompletions, client)

@@ -122,6 +122,9 @@ type Config struct {
 	// brought back by opening a chat) gets it back (owner, 2026-10-22).
 	ModelEfforts map[string]string `json:"model_efforts,omitempty" jsonschema:"-"`
 
+	// TrustedRouter provider choices by account:model. Empty uses any verified host.
+	TrustedRouterPins map[string]string `json:"trustedrouter_pins,omitempty" jsonschema:"-"`
+
 	// The providers that are configured
 	Providers *csync.Map[string, ProviderConfig] `json:"providers,omitempty" jsonschema:"description=AI provider configurations"`
 
@@ -159,6 +162,7 @@ func (c *Config) cloneForWrite() *Config {
 	nc.Models = maps.Clone(c.Models)
 	nc.RecentModels = maps.Clone(c.RecentModels)
 	nc.ModelEfforts = maps.Clone(c.ModelEfforts)
+	nc.TrustedRouterPins = maps.Clone(c.TrustedRouterPins)
 	nc.MCP = maps.Clone(c.MCP)
 	if c.Options != nil {
 		opts := *c.Options

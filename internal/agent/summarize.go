@@ -39,7 +39,10 @@ func (a *sessionAgent) summarize(ctx context.Context, sessionID, trigger string,
 
 	// A chat is compacted on its own model (owner, 2026-10-24), or on the
 	// compaction model set in Settings (owner, 2026-10-25).
-	chatModel := a.turnModel(ctx, sessionID)
+	chatModel, buildErr := a.ChatModel(ctx, sessionID)
+	if buildErr != nil && a.cfg != nil && a.cfg.Config().UsesTrustedRouter(chatModel.ModelCfg.Provider) {
+		return buildErr
+	}
 	if m, modelOpts, ok := a.compactionModel(chatModel); ok {
 		chatModel, opts, onAuthRefresh = m, modelOpts, nil
 	}
@@ -267,7 +270,7 @@ func summaryCompletionTokens(usage fantasy.Usage, summaryMessage message.Message
 // compact another chat, and a missing or disabled provider (or the chat's
 // own model) means the chat compacts on its own model.
 func compactionChoice(cfg *config.Config, chat config.SelectedModel, chatIsCLI bool) (config.SelectedModel, bool) {
-	if cfg == nil || chatIsCLI {
+	if cfg == nil || chatIsCLI || cfg.UsesTrustedRouter(chat.Provider) {
 		return config.SelectedModel{}, false
 	}
 	choice, ok := cfg.Models[config.SelectedModelTypeCompact]

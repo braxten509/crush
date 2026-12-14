@@ -56,7 +56,7 @@ func trustedRouterModels(r io.Reader) ([]catwalk.Model, error) {
 		var hosts []string
 		for _, ep := range m.Router.Endpoints {
 			host := cmp.Or(ep.Slug, ep.Provider)
-			if ep.Tier != 3 || host == "" || (ep.Parameters != nil && !slices.Contains(ep.Parameters, "tools")) || slices.Contains(hosts, host) {
+			if (ep.Tier != 3 && ep.Tier != 4) || host == "" || (ep.Parameters != nil && !slices.Contains(ep.Parameters, "tools")) || slices.Contains(hosts, host) {
 				continue
 			}
 			hosts = append(hosts, host)

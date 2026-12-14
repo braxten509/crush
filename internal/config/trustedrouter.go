@@ -21,3 +21,13 @@ func IsTrustedRouterProvider(pc ProviderConfig) bool {
 	host := "." + strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	return strings.HasSuffix(host, ".trustedrouter.com") || strings.HasSuffix(host, ".nytokenexchange.com")
 }
+
+// UsesTrustedRouter recognizes renamed accounts as well as built-in IDs.
+func (c *Config) UsesTrustedRouter(id string) bool {
+	var pc ProviderConfig
+	if c != nil && c.Providers != nil {
+		pc, _ = c.Providers.Get(id)
+	}
+	pc.ID = id
+	return IsTrustedRouterProvider(pc)
+}

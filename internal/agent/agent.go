@@ -698,6 +698,11 @@ func (a *sessionAgent) modelForChat(choice session.ModelChoice) (Model, bool) {
 	// same model runs elsewhere, so it gets its own build (owner, 2026-10-23).
 	keyJSON, _ := json.Marshal(selection)
 	key := string(keyJSON)
+	if a.cfg != nil {
+		if cfg := a.cfg.Config(); cfg != nil && cfg.UsesTrustedRouter(selection.Provider) {
+			key += "\n" + cfg.TrustedRouterPins[selection.Provider+":"+selection.Model]
+		}
+	}
 	a.chatModels.mu.Lock()
 	a.chatModels.dropStaleLocked()
 	if built, ok := a.chatModels.byKey[key]; ok {
@@ -758,7 +763,11 @@ func (a *sessionAgent) ChatModel(ctx context.Context, sessionID string) (Model, 
 	if len(choice) == 0 {
 		return Model{}, errChatHasNoModel
 	}
-	return Model{}, fmt.Errorf("the chat's model could not be built")
+	// Preserve the route on failure so title and summary work cannot
+	// accidentally hand protected content to a helper.
+	var failed config.SelectedModel
+	_ = json.Unmarshal(choice, &failed)
+	return Model{ModelCfg: failed}, fmt.Errorf("the chat's model could not be built")
 }
 
 // turnModel is the chat's model for work outside a turn's own snapshot (a

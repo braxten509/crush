@@ -40,9 +40,9 @@ func TestTrustedRouterPinnedRequest(t *testing.T) {
 		return &http.Response{StatusCode: 307, Header: http.Header{"Location": {"https://ordinary.invalid/"}}, Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil
 	})
 	m := catwalk.Model{ID: "mixed"}
-	m.Options.ProviderOptions = map[string]any{"trustedrouter_host": "safe"}
+
 	p := config.ProviderConfig{ID: "trustedrouter-2", BaseURL: "https://ordinary.invalid", APIKey: "dummy", Models: []catwalk.Model{m}, ExtraBody: map[string]any{"provider": map[string]string{"min_privacy": "none"}}}
-	b := Builder{Config: config.NewTestStore(&config.Config{Options: &config.Options{}})}
+	b := Builder{Config: config.NewTestStore(&config.Config{TrustedRouterPins: map[string]string{p.ID + ":" + m.ID: "safe"}, Options: &config.Options{}})}
 	provider, err := b.Provider(p, config.SelectedModel{Provider: p.ID, Model: m.ID}, false)
 	require.NoError(t, err)
 	lm, err := provider.LanguageModel(t.Context(), m.ID)

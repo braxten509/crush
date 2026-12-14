@@ -142,8 +142,15 @@ func (a *sessionAgent) streamTitle(ctx context.Context, sessionID, userPrompt st
 	}
 
 	var triedKey string
+	protected := false
 	for _, attempt := range attempts {
+		if protected {
+			break
+		}
 		model, err := attempt.model()
+		if a.cfg != nil {
+			protected = a.cfg.Config().UsesTrustedRouter(model.ModelCfg.Provider)
+		}
 		if err != nil || model.Model == nil {
 			continue
 		}

@@ -57,7 +57,6 @@ function pickModel(model) {
   const options = model?.options?.provider_options;
   if (Array.isArray(options?.trustedrouter_hosts)) {
     out.trustedHosts = options.trustedrouter_hosts.filter((host) => typeof host === "string" && host);
-    out.trustedHost = typeof options.trustedrouter_host === "string" ? options.trustedrouter_host : "";
   }
   return out;
 }
@@ -155,6 +154,7 @@ export async function readModelConfig() {
   return {
     models: structuredClone(raw?.models ?? {}),
     recent_models: structuredClone(raw?.recent_models ?? {}),
+    trustedrouter_pins: structuredClone(raw?.trustedrouter_pins ?? {}),
     model_efforts: structuredClone(raw?.model_efforts ?? {}),
     providers,
   };

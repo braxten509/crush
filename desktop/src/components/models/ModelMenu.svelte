@@ -171,22 +171,17 @@
   const rows = $derived(searching ? searchRows(built.items, query) : (shownGroup?.items ?? []));
   const levels = $derived(effortShown(rows, current) ? (coder.info?.reasoning_levels ?? []) : []);
   const trustedHosts = $derived(effortShown(rows, current) ? coder.info?.trustedHosts ?? [] : []);
+  const pinKey = $derived(`${current?.provider}:${current?.model}`);
+  const pinnedHost = $derived(modelData.cfg?.trustedrouter_pins?.[pinKey] ?? "");
   let savingHost = $state(false);
 
   async function pickHost(host) {
-    if (savingHost || host === coder.info?.trustedHost) return;
-    const { provider, model } = current;
+    if (savingHost || host === pinnedHost) return;
     savingHost = true;
     try {
-      const raw = await api.config();
-      const models = raw?.providers?.[provider]?.models;
-      const options = models?.find((m) => m.id === model)?.options?.provider_options;
-      if (!options?.trustedrouter_hosts || (host && !options.trustedrouter_hosts.includes(host))) {
-        throw new Error("That provider is no longer available.");
-      }
-      if (host) options.trustedrouter_host = host;
-      else delete options.trustedrouter_host;
-      await api.setConfig(SCOPE.global, `providers.${provider}.models`, models);
+      // Escape dots in model IDs so the config writer treats them as one key.
+      const key = pinKey.replaceAll("\\", "\\\\").replaceAll(".", "\\.");
+      await api.setConfig(SCOPE.global, `trustedrouter_pins.${key}`, host);
       await refreshModels();
     } catch (error) {
       notify("error", error?.message ?? String(error));
@@ -621,7 +616,7 @@
         <h3 class="label section-head"><span>Provider · E2EE</span>{#if savingHost}<span class="saving-text">Saving…</span>{/if}</h3>
         <div class="levels hosts" role="radiogroup" aria-label="Provider">
           {#each ["", ...trustedHosts] as host (host)}
-            <button type="button" class="level" role="radio" data-stop disabled={savingHost} aria-checked={host === coder.info.trustedHost} onclick={() => pickHost(host)}>{host || "Any verified"}</button>
+            <button type="button" class="level" role="radio" data-stop disabled={savingHost} aria-checked={host === pinnedHost} onclick={() => pickHost(host)}>{host || "Any verified"}</button>
           {/each}
         </div>
       </div>

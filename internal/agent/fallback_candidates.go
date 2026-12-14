@@ -53,15 +53,8 @@ func (c *coordinator) fallbackRoute(start, cur config.SelectedModel, parent *str
 	cfg := c.cfg.Config()
 	// A global retry list must never move a protected request outside TrustedRouter.
 	chosen, _ := fallback.Chosen(start)
-	for _, id := range []string{chosen, cur.Provider} {
-		var pc config.ProviderConfig
-		if cfg.Providers != nil {
-			pc, _ = cfg.Providers.Get(id)
-		}
-		pc.ID = id
-		if config.IsTrustedRouterProvider(pc) {
-			return fallbackRoute{at: -1}
-		}
+	if cfg.UsesTrustedRouter(chosen) || cfg.UsesTrustedRouter(cur.Provider) {
+		return fallbackRoute{at: -1}
 	}
 	var r fallbackRoute
 	kind := c.providerKind(cur.Provider)

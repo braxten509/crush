@@ -191,9 +191,10 @@
     });
     return () => { active = false; };
   });
+  // Older saved lists included hosts without tools. Only offer refreshed choices.
   const trustedHosts = $derived(hostCatalog
     ? hostCatalog.find((m) => m.id === current?.model)?.options?.provider_options?.trustedrouter_hosts ?? []
-    : coder.info?.trustedHosts ?? []);
+    : []);
   const pinKey = $derived(`${current?.provider}:${current?.model}`);
   const pinnedHost = $derived(modelData.cfg?.trustedrouter_pins?.[pinKey] ?? "");
   const missingHost = $derived(hostCatalog && pinnedHost && !trustedHosts.includes(pinnedHost));

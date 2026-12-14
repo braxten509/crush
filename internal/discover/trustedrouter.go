@@ -37,9 +37,13 @@ func trustedRouterModels(r io.Reader) ([]catwalk.Model, error) {
 			openRouterModel
 			Router struct {
 				Endpoints []struct {
-					Tier     int    `json:"privacy_tier"`
-					Slug     string `json:"provider_slug"`
-					Provider string `json:"provider"`
+					Tier         int      `json:"privacy_tier"`
+					Slug         string   `json:"provider_slug"`
+					Provider     string   `json:"provider"`
+					Parameters   []string `json:"supported_parameters"`
+					Capabilities struct {
+						Tools *bool `json:"tools"`
+					} `json:"capabilities"`
 				} `json:"endpoints"`
 			} `json:"trustedrouter"`
 		} `json:"data"`
@@ -52,15 +56,20 @@ func trustedRouterModels(r io.Reader) ([]catwalk.Model, error) {
 		if m.ID == "" || m.ContextLength <= 0 || !slices.Contains(m.SupportedParameters, "tools") {
 			continue
 		}
-		// Keep every verified host on a tool-capable model. If the chosen
-		// host rejects tools, surface that error rather than switching hosts.
 		var hosts []string
 		for _, ep := range m.Router.Endpoints {
 			host := cmp.Or(ep.Slug, ep.Provider)
 			if (ep.Tier != 3 && ep.Tier != 4) || host == "" || slices.Contains(hosts, host) {
 				continue
 			}
-			hosts = append(hosts, host)
+			// A model can offer tools through only some of its hosts.
+			tools := slices.Contains(ep.Parameters, "tools")
+			if ep.Capabilities.Tools != nil {
+				tools = *ep.Capabilities.Tools
+			}
+			if tools {
+				hosts = append(hosts, host)
+			}
 		}
 		if len(hosts) == 0 {
 			continue

@@ -54,10 +54,6 @@ function pickModel(model) {
   const flat = flatModel(model);
   const out = {};
   for (const key of MODEL_FIELDS) if (flat?.[key] !== undefined) out[key] = structuredClone(flat[key]);
-  const options = model?.options?.provider_options;
-  if (Array.isArray(options?.trustedrouter_hosts)) {
-    out.trustedHosts = options.trustedrouter_hosts.filter((host) => typeof host === "string" && host);
-  }
   return out;
 }
 

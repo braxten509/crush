@@ -14,8 +14,25 @@ import (
 	"github.com/charmbracelet/crush/internal/config/resolve"
 )
 
-// TrustedRouterURL accepts only confidential inference requests.
-const TrustedRouterURL = "https://api.confidential.nytokenexchange.com/v1"
+// TrustedRouterURL is TrustedRouter's main enclave API. Crush pairs it with
+// an explicit verified-host allowlist, zero retention and no fallback.
+const TrustedRouterURL = "https://api.trustedrouter.com/v1"
+
+// isTrustedRouterEndpoint reports whether e is a TrustedRouter account.
+func isTrustedRouterEndpoint(e Endpoint) bool {
+	if e.ID == "trustedrouter" {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(e.ID, "trustedrouter-"); ok && rest != "" && strings.Trim(rest, "0123456789") == "" {
+		return true
+	}
+	u, err := url.Parse(e.BaseURL)
+	if err != nil {
+		return false
+	}
+	host := "." + strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	return strings.HasSuffix(host, ".trustedrouter.com") || strings.HasSuffix(host, ".nytokenexchange.com")
+}
 
 // Endpoint is what TestConnection needs to know about a configured
 // provider. APIKey and BaseURL may be unresolved templates.
@@ -42,6 +59,10 @@ func TestConnection(e Endpoint, resolver resolve.VariableResolver) error {
 	defer cancel()
 
 	client := &http.Client{}
+	trustedRouter := isTrustedRouterEndpoint(e)
+	if trustedRouter {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	req, err := http.NewRequestWithContext(ctx, "GET", testURL, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create request for provider %s: %w", e.ID, err)
@@ -49,8 +70,10 @@ func TestConnection(e Endpoint, resolver resolve.VariableResolver) error {
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	for k, v := range e.ExtraHeaders {
-		req.Header.Set(k, v)
+	if !trustedRouter {
+		for k, v := range e.ExtraHeaders {
+			req.Header.Set(k, v)
+		}
 	}
 
 	resp, err := client.Do(req)
@@ -105,10 +128,10 @@ func connectionTestRequest(e Endpoint, apiKey string, resolver resolve.VariableR
 	}
 
 	switch {
-	case e.BaseURL == TrustedRouterURL:
+	case isTrustedRouterEndpoint(e):
 		// The catalog is public. Check the key without sending any chat content.
 		headers["Authorization"] = "Bearer " + apiKey
-		return "https://api.trustedrouter.com/v1/key", headers, false, nil
+		return TrustedRouterURL + "/key", headers, false, nil
 	case is("", catwalk.InferenceProviderMiniMax, catwalk.InferenceProviderMiniMaxChina):
 		// NOTE: MiniMax has no good endpoint we can use to validate the API key.
 		return "", nil, true, nil

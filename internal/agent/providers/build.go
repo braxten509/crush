@@ -433,20 +433,26 @@ func (b Builder) Provider(providerCfg config.ProviderConfig, model config.Select
 // the call's options, so the two always agree.
 func (b Builder) buildProvider(providerCfg config.ProviderConfig, model config.SelectedModel, isSubAgent bool, wireType catwalk.Type) (fantasy.Provider, error) {
 	if config.IsTrustedRouterProvider(providerCfg) {
-		// Pin the confidential-only endpoint and reject redirects, including
-		// retries to the ordinary API. Never inherit weaker routing options.
+		// Use TrustedRouter's main enclave endpoint with an explicit allowlist
+		// of verified E2EE hosts, zero retention and no fallback, and reject
+		// redirects. Never inherit weaker routing options.
 		key, err := b.Config.Resolve(providerCfg.APIKey)
 		if err != nil {
 			return nil, err
 		}
 		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		routing := map[string]any{"min_privacy": "confidential"}
+		routing := map[string]any{
+			"min_privacy":     "zdr",
+			"allow_fallbacks": false,
+		}
 		if host := b.Config.Config().TrustedRouterPins[providerCfg.ID+":"+model.Model]; host != "" {
-			if strings.TrimSpace(host) == "" || strings.Contains(host, ",") {
+			host = strings.ToLower(strings.TrimSpace(host))
+			if !slices.Contains(trustedRouterVerifiedHosts, host) {
 				return nil, fmt.Errorf("invalid TrustedRouter provider for %s", model.Model)
 			}
 			routing["only"] = []string{host}
-			routing["allow_fallbacks"] = false
+		} else {
+			routing["only"] = trustedRouterModelHosts(providerCfg, model.Model)
 		}
 		body := map[string]any{"provider": routing}
 		return b.buildOpenaiCompatProvider(config.TrustedRouterURL, key, nil, body, providerCfg.ID, isSubAgent, catwalk.TypeCompletions, client)
@@ -625,6 +631,54 @@ func (b Builder) buildOpenaiAPIProvider(baseURL, apiKey string, headers map[stri
 		}
 	}
 	return b.buildOpenaiProvider(baseURL, apiKey, headers, token, wireType)
+}
+
+// trustedRouterVerifiedHosts are TrustedRouter's attested E2EE providers, used
+// as the `only` allowlist when a model has no saved `trustedrouter_hosts` list.
+var trustedRouterVerifiedHosts = []string{
+	"chutes",
+	"confidential-ai",
+	"maple",
+	"privatemode",
+	"tinfoil",
+}
+
+// trustedRouterModelHosts returns the verified E2EE hosts saved on modelID, or
+// trustedRouterVerifiedHosts when the model entry has none.
+func trustedRouterModelHosts(providerCfg config.ProviderConfig, modelID string) []string {
+	for _, m := range providerCfg.Models {
+		if m.ID != modelID {
+			continue
+		}
+		raw, ok := m.Options.ProviderOptions["trustedrouter_hosts"]
+		if !ok {
+			break
+		}
+		var hosts []string
+		add := func(s string) {
+			s = strings.ToLower(strings.TrimSpace(s))
+			if slices.Contains(trustedRouterVerifiedHosts, s) && !slices.Contains(hosts, s) {
+				hosts = append(hosts, s)
+			}
+		}
+		switch v := raw.(type) {
+		case []string:
+			for _, s := range v {
+				add(s)
+			}
+		case []any:
+			for _, item := range v {
+				if s, ok := item.(string); ok {
+					add(s)
+				}
+			}
+		}
+		if len(hosts) > 0 {
+			return hosts
+		}
+		break
+	}
+	return slices.Clone(trustedRouterVerifiedHosts)
 }
 
 func isExactoSupported(modelID string) bool {

@@ -361,7 +361,7 @@ export function limitKind(agent, providers) {
 // Go's RFC 3339 time (up to nine fraction digits) in ms, or null for none or
 // Go's zero time.
 const RFC3339 = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/iu;
-function goTime(value) {
+export function goTime(value) {
   const m = typeof value === "string" ? RFC3339.exec(value.trim()) : null;
   if (!m || m[1].startsWith("0001-01-01")) return null;
   const ms = Date.parse(m[1] + (m[3].toUpperCase() === "Z" ? "Z" : m[3]));
@@ -382,7 +382,7 @@ function isLonger(window, span) {
   return USAGE_SPANS.indexOf(reportedSpan(window)) > USAGE_SPANS.indexOf(span);
 }
 
-function windowRemaining(window, now) {
+export function windowRemaining(window, now) {
   const reset = goTime(window.resets_at);
   return {
     left: reset !== null && now >= reset ? 100 : Math.max(0, 100 - (Number(window.used) || 0)),
@@ -390,7 +390,7 @@ function windowRemaining(window, now) {
   };
 }
 
-function coversScope(wider, narrower) {
+export function coversScope(wider, narrower) {
   const words = nameWords(narrower);
   return nameWords(wider).every((word) => words.includes(word));
 }
@@ -511,8 +511,10 @@ export function usageWindows(windows, model) {
 //           family's words and bare version numbers ("Fable", "Argon")
 //   span    its span, when its name carries the family after it
 //           ("Weekly Fable" is "Weekly")
-export function limitWindows(reading, model, now = Date.now()) {
-  if (!reading) return [];
+// The windows matching a model with their original scopes and shortened
+// display family names preserved for both single-account meters and Totals.
+export function describedLimitWindows(reading, model) {
+  if (!reading) return { activeScopes: new Set([""]), items: [] };
   if (goTime(reading.read_at) === null) return null;
   const windows = usageWindows(reading.windows ?? [], model);
   const activeScopes = new Set(["", ...usageModels(windows, model, false)]);
@@ -528,7 +530,7 @@ export function limitWindows(reading, model, now = Date.now()) {
     const kept = String(family).split(/[^\p{L}\p{N}.]+/u).filter((word) => word && !theirs.includes(word.toLowerCase()) && !/^[\d.]+$/u.test(word));
     return kept.length > 0 ? kept.join(" ") : String(family);
   };
-  return windows
+  const items = windows
     .map((w, at) => ({ w, at, width: words.get(usageScope(w)).length }))
     .sort((a, b) => a.width - b.width || a.at - b.at)
     .map(({ w }) => {
@@ -536,9 +538,18 @@ export function limitWindows(reading, model, now = Date.now()) {
       const scope = usageScope(w);
       const family = scope ? shortName(scope) || (w.model ? "" : scope) : "";
       const span = reportedSpan(w) ?? name;
-      const part = usableUsage(w, reading, now, activeScopes);
-      return { name, ...part, ...(family ? { family } : {}), ...(span !== name ? { span } : {}) };
+      return { window: w, name, scope, family, span };
     });
+  return { activeScopes, items };
+}
+
+export function limitWindows(reading, model, now = Date.now()) {
+  const described = describedLimitWindows(reading, model);
+  if (described === null) return null;
+  return described.items.map(({ window: w, name, family, span }) => {
+    const part = usableUsage(w, reading, now, described.activeScopes);
+    return { name, ...part, ...(family ? { family } : {}), ...(span !== name ? { span } : {}) };
+  });
 }
 
 const ABACUS = "abacus";

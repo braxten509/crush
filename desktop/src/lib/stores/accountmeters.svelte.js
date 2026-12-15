@@ -17,8 +17,8 @@
 import { cliState, loadCLIState } from "../accounts/state.svelte.js";
 import { api } from "../engine/api.js";
 import { AGY, CLAUDE, CODEX } from "../fallback/blocks.js";
-import { fallback, loadFallback, normalizeStopRule, stopRuleKey } from "../fallback/store.svelte.js";
-import { USAGE_SPANS, limitWindows, meterLevel, nameWords, reportedSpan, usableUsage, usageScope, usageWindows } from "../footer.js";
+import { fallback, loadFallback, stopRuleKey } from "../fallback/store.svelte.js";
+import { USAGE_SPANS, coversScope, describedLimitWindows, goTime, meterLevel, nameWords, reportedSpan, usableUsage, usageScope, usageWindows, windowRemaining } from "../footer.js";
 import { limits, limitsKey, readTime } from "./limits.svelte.js";
 
 const KEY = "crush-desktop.account-meters";
@@ -306,34 +306,178 @@ const SPAN_RULE_FIELD = {
   Monthly: "monthly",
 };
 
+// Keep exact decimal stop-rule floors so boundary checks match Go's
+// evaluateAccountStopRule (left <= floor) without rounding early.
+function parseStopRule(rule) {
+  if (!rule || typeof rule !== "object") return null;
+  const clean = {};
+  for (const field of Object.values(SPAN_RULE_FIELD)) {
+    const val = Number(rule[field]);
+    if (Number.isFinite(val) && val > 0) clean[field] = Math.min(100, val);
+  }
+  if (Object.keys(clean).length === 0) return null;
+  clean.mode = rule.mode === "all" ? "all" : "any";
+  return clean;
+}
+
+// Duration in minutes for known span names (matching cliagent windowName:
+// Weekly, Monthly, Nd, Nh, Nm), or null for unknown spans like "Limit".
+function spanMinutes(spanName) {
+  const name = String(spanName ?? "").trim();
+  if (name === "Weekly") return 7 * 24 * 60;
+  if (name === "Monthly") return 30 * 24 * 60;
+  const match = /^(\d+)([mhd])$/iu.exec(name);
+  if (!match) return null;
+  const count = Number(match[1]);
+  if (!Number.isFinite(count) || count <= 0) return null;
+  const unit = match[2].toLowerCase();
+  return unit === "d" ? count * 24 * 60 : unit === "h" ? count * 60 : count;
+}
+
+function isLongerSpan(longerSpan, targetSpan) {
+  const longerMin = spanMinutes(longerSpan);
+  const targetMin = spanMinutes(targetSpan);
+  return longerMin !== null && targetMin !== null && longerMin > targetMin;
+}
+
+// All windows in readingWindows that share or cover targetWindow's scope (plus
+// activeScopes for a shown chat's model, matching usableUsage). Evaluated per
+// window so unrelated model families sharing a row never combine under All mode.
+function applicableWindowSet(targetWindow, readingWindows, activeScopes = null) {
+  const targetScope = usageScope(targetWindow);
+  const seen = new Set([targetWindow]);
+  const out = [targetWindow];
+  for (const w of readingWindows ?? []) {
+    if (seen.has(w)) continue;
+    const wScope = usageScope(w);
+    const bothActive = activeScopes?.has(targetScope) && activeScopes.has(wScope);
+    if (bothActive || coversScope(wScope, targetScope)) {
+      seen.add(w);
+      out.push(w);
+    }
+  }
+  return out;
+}
+
+// Unrounded lowest remaining percent for spanName across windows, preferring
+// account-wide windows over model-scoped ones to match Go's spanLowestLeft.
+function ruleSpanLeft(windows, spanName, at) {
+  const matched = windows.filter((w) => reportedSpan(w) === spanName);
+  if (matched.length === 0) return null;
+  const whole = matched.filter((w) => !usageScope(w));
+  const pick = whole.length > 0 ? whole : matched;
+  return Math.min(...pick.map((w) => windowRemaining(w, at).left));
+}
+
 // Stop-rule hold-back percent for one account's span: under "any" every
 // configured span holds back its own floor; under "all" a span holds back
 // its floor once every other configured span is already at or below its floor.
-function stopRuleReserve({ rule, spanName, partsBySpan }) {
-  const clean = normalizeStopRule(rule);
-  if (!clean) return 0;
+function stopRuleReserveAt({ cleanRule, spanName, applicableWindows, at }) {
+  if (!cleanRule) return 0;
   const field = SPAN_RULE_FIELD[spanName];
-  const floor = field ? Number(clean[field]) || 0 : 0;
+  const floor = field ? cleanRule[field] || 0 : 0;
   if (floor <= 0) return 0;
-  if (clean.mode === "all") {
+  if (cleanRule.mode === "all") {
     for (const [otherSpan, otherField] of Object.entries(SPAN_RULE_FIELD)) {
-      if (otherSpan === spanName || !clean[otherField]) continue;
-      const otherPart = partsBySpan?.[otherSpan];
-      if (!otherPart || otherPart.left > clean[otherField]) return 0;
+      if (otherSpan === spanName || !cleanRule[otherField]) continue;
+      const otherLeft = ruleSpanLeft(applicableWindows, otherSpan, at);
+      if (otherLeft === null || otherLeft > cleanRule[otherField]) return 0;
     }
   }
-  return Math.max(0, Math.min(100, floor));
+  return floor;
+}
+
+// True when a covering longer window has hit raw 0% left or the active
+// fallback reserve (left <= fallbackReserve), blocking shorter spans.
+function isBlockedByLongerWindow({ targetWindow, readingWindows, activeScopes, spanName, threshold = 0, at }) {
+  if (spanMinutes(spanName) === null) return false;
+  const scope = usageScope(targetWindow);
+  for (const longer of readingWindows ?? []) {
+    const longerSpan = reportedSpan(longer) ?? String(longer.name ?? "");
+    if (!isLongerSpan(longerSpan, spanName)) continue;
+    const longerScope = usageScope(longer);
+    const bothActive = activeScopes?.has(scope) && activeScopes.has(longerScope);
+    if (!bothActive && !coversScope(longerScope, scope)) continue;
+    if (windowRemaining(longer, at).left <= threshold) return true;
+  }
+  return false;
+}
+
+// True when an account's stop rule is already tripped by a longer span,
+// making shorter spans unusable until that longer block clears.
+function isBlockedByLongerStopRule({ cleanRule, spanName, applicableWindows, at }) {
+  if (!cleanRule || spanMinutes(spanName) === null) return false;
+  const configured = USAGE_SPANS.filter((span) => cleanRule[SPAN_RULE_FIELD[span]] > 0);
+  if (cleanRule.mode === "all") {
+    if (!configured.some((span) => isLongerSpan(span, spanName))) return false;
+    return configured.every((span) => {
+      const left = ruleSpanLeft(applicableWindows, span, at);
+      return left !== null && left <= cleanRule[SPAN_RULE_FIELD[span]];
+    });
+  }
+  return configured.some((span) => {
+    if (!isLongerSpan(span, spanName)) return false;
+    const left = ruleSpanLeft(applicableWindows, span, at);
+    return left !== null && left <= cleanRule[SPAN_RULE_FIELD[span]];
+  });
+}
+
+// Shared unrounded Totals calculation for one account group's span at time `at`.
+// Evaluates each window in pick against its own covering scopes so unrelated
+// families never combine under All mode, and keeps reserve separate from
+// longer-window blocks so sumMax stays steady.
+function measureAccountSpan({ groupWindows, readingWindows, activeScopes = null, spanName, cleanRule, fallbackReserve = 0, at }) {
+  const named = groupWindows.filter((w) => (reportedSpan(w) ?? String(w.name ?? "")) === spanName);
+  if (named.length === 0) return null;
+  const whole = named.filter((w) => !usageScope(w));
+  const pick = whole.length > 0 ? whole : named;
+
+  let bottleneck = null;
+  const allApplicable = new Set();
+  for (const w of pick) {
+    const rawLeft = windowRemaining(w, at).left;
+    const applicable = applicableWindowSet(w, readingWindows, activeScopes);
+    for (const aw of applicable) allApplicable.add(aw);
+    const stopRes = stopRuleReserveAt({ cleanRule, spanName, applicableWindows: applicable, at });
+    const reserve = Math.max(fallbackReserve, stopRes);
+    const blocked =
+      isBlockedByLongerWindow({ targetWindow: w, readingWindows, activeScopes, spanName, threshold: fallbackReserve, at }) ||
+      isBlockedByLongerStopRule({ cleanRule, spanName, applicableWindows: applicable, at });
+    const usable = blocked ? 0 : Math.max(0, rawLeft - reserve);
+    if (
+      !bottleneck ||
+      usable < bottleneck.usable ||
+      (usable === bottleneck.usable && (reserve > bottleneck.reserve || (reserve === bottleneck.reserve && rawLeft < bottleneck.left)))
+    ) {
+      bottleneck = { left: rawLeft, reserve, usable };
+    }
+  }
+  return { ...bottleneck, applicable: [...allApplicable] };
+}
+
+// Earliest future reset (ms from now) at which this account's usable quota for
+// spanName strictly increases, or null when no known reset adds usable quota.
+function nextUsableIncreaseIn({ groupWindows, readingWindows, activeScopes = null, spanName, cleanRule, fallbackReserve = 0, base, now }) {
+  const futureTimes = new Set();
+  for (const w of base.applicable) {
+    const t = goTime(w.resets_at);
+    if (t !== null && t > now) futureTimes.add(t);
+  }
+  if (futureTimes.size === 0) return null;
+  const sorted = [...futureTimes].sort((a, b) => a - b);
+  for (const at of sorted) {
+    const next = measureAccountSpan({ groupWindows, readingWindows, activeScopes, spanName, cleanRule, fallbackReserve, at });
+    if (next && next.usable > base.usable) return at - now;
+  }
+  return null;
 }
 
 function combineParts(entries) {
   if (entries.length === 0) return null;
   let sumLeft = 0;
   let sumMax = 0;
-  let estimated = false;
-  for (const { left, reserve, allowance } of entries) {
-    const usable = Math.max(0, left - reserve);
-    estimated ||= Boolean(allowance?.estimated && allowance.left < usable);
-    sumLeft += Math.min(usable, allowance?.left ?? usable);
+  for (const { usable, reserve } of entries) {
+    sumLeft += usable;
     sumMax += Math.max(0, 100 - reserve);
   }
   // The row shows the raw sum of what is left across accounts (may pass
@@ -341,14 +485,14 @@ function combineParts(entries) {
   // warning level follows the displayed percent left.
   const shownLeft = Math.round(sumLeft);
   const bar = sumMax > 0 ? Math.max(0, Math.min(100, Math.round((sumLeft / sumMax) * 100))) : 0;
-  return { left: shownLeft, bar, level: meterLevel(shownLeft), ...(estimated ? { estimated } : {}) };
+  return { left: shownLeft, bar, level: meterLevel(shownLeft) };
 }
 
 // Summed usage remaining per provider (the raw percent left added across
 // signed-in accounts, so a full pool of accounts reads over 100 %),
 // deducting the larger of each account's active fallback hold-back
-// and its stop-rule floor from each span, and totaling model sub-groups under
-// their provider as well.
+// and its stop-rule floor from each span, zeroing shorter spans when a longer
+// window blocks the account, and totaling model sub-groups under their provider.
 export function providerTotals({ accounts = [], byKind = {}, inUse = { kind: "", account: "" }, fallbackOrder = null, stopRules = null, providers = null, now = Date.now(), cliSignedIn = null } = {}) {
   return listedKinds(accounts, byKind, { cliSignedIn }).map((kind) => {
     const known = accounts.filter((a) => a.kind === kind);
@@ -365,15 +509,21 @@ export function providerTotals({ accounts = [], byKind = {}, inUse = { kind: "",
         else hasChecking = true;
         continue;
       }
-      const rule = stopRules?.[stopRuleKey(kind, a.id)] ?? a.stop_rule ?? null;
+      const cleanRule = parseStopRule(stopRules?.[stopRuleKey(kind, a.id)] ?? a.stop_rule ?? null);
       const split = splitWindows(kind, reading);
-      const measure = (windows) => Object.fromEntries(USAGE_SPANS.map((span) => [span, partOf(windows, span, reading, now)]));
       readAccounts.push({
         id: a.id,
         idle: Boolean(reading.error),
-        rule,
-        own: { windows: split.own, parts: measure(split.own) },
-        families: split.families.map((family) => ({ ...family, parts: measure(family.windows) })),
+        cleanRule,
+        readingWindows: reading.windows ?? [],
+        own: {
+          windows: split.own,
+          fallbackReserve: accountReserve({ fallbackOrder, providers, kind, accountId: a.id, windows: split.own, subFamily: false }),
+        },
+        families: split.families.map((family) => ({
+          ...family,
+          fallbackReserve: accountReserve({ fallbackOrder, providers, kind, accountId: a.id, windows: family.windows, subFamily: true }),
+        })),
       });
     }
     if (readAccounts.length === 0) {
@@ -389,11 +539,15 @@ export function providerTotals({ accounts = [], byKind = {}, inUse = { kind: "",
     const ownEntries = USAGE_SPANS.map((spanName) => {
       const list = [];
       for (const acct of readAccounts) {
-        const part = acct.own.parts[spanName];
-        if (!part) continue;
-        const fallbackRes = accountReserve({ fallbackOrder, providers, kind, accountId: acct.id, windows: acct.own.windows, subFamily: false });
-        const stopRes = stopRuleReserve({ rule: acct.rule, spanName, partsBySpan: acct.own.parts });
-        list.push({ ...part, reserve: Math.max(fallbackRes, stopRes) });
+        const entry = measureAccountSpan({
+          groupWindows: acct.own.windows,
+          readingWindows: acct.readingWindows,
+          spanName,
+          cleanRule: acct.cleanRule,
+          fallbackReserve: acct.own.fallbackReserve,
+          at: now,
+        });
+        if (entry) list.push(entry);
       }
       return combineParts(list);
     });
@@ -406,7 +560,12 @@ export function providerTotals({ accounts = [], byKind = {}, inUse = { kind: "",
           familyByKey.set(key, { name: fam.name, items: [] });
           familyOrder.push(key);
         }
-        familyByKey.get(key).items.push({ accountId: acct.id, rule: acct.rule, windows: fam.windows, parts: fam.parts });
+        familyByKey.get(key).items.push({
+          cleanRule: acct.cleanRule,
+          readingWindows: acct.readingWindows,
+          windows: fam.windows,
+          fallbackReserve: fam.fallbackReserve,
+        });
       }
     }
     const families = familyOrder.map((key) => {
@@ -416,11 +575,15 @@ export function providerTotals({ accounts = [], byKind = {}, inUse = { kind: "",
         parts: USAGE_SPANS.map((spanName) => {
           const list = [];
           for (const item of entry.items) {
-            const part = item.parts[spanName];
-            if (!part) continue;
-            const fallbackRes = accountReserve({ fallbackOrder, providers, kind, accountId: item.accountId, windows: item.windows, subFamily: true });
-            const stopRes = stopRuleReserve({ rule: item.rule, spanName, partsBySpan: item.parts });
-            list.push({ ...part, reserve: Math.max(fallbackRes, stopRes) });
+            const measured = measureAccountSpan({
+              groupWindows: item.windows,
+              readingWindows: item.readingWindows,
+              spanName,
+              cleanRule: item.cleanRule,
+              fallbackReserve: item.fallbackReserve,
+              at: now,
+            });
+            if (measured) list.push(measured);
           }
           return combineParts(list);
         }),
@@ -440,8 +603,9 @@ export function providerTotals({ accounts = [], byKind = {}, inUse = { kind: "",
 // Summed usage windows for the shown chat's provider and model (owner,
 // 2026-12-06): the same math as providerTotals (raw percent left added across
 // signed-in accounts, less each account's fallback hold-back and stop-rule
-// floor), recording each window's soonest future reset among signed-in
-// accounts that are not already at 100% left ("more in").
+// floor, zeroing shorter spans when a longer window blocks the account),
+// recording each window's soonest future reset that actually adds usable quota
+// ("more in").
 export function modelTotalWindows({
   kind = "",
   model = "",
@@ -481,10 +645,19 @@ export function modelTotalWindows({
       if (reading?.state !== "error") hasChecking = true;
       continue;
     }
-    const matched = limitWindows(reading, model, now) ?? [];
-    const rawWindows = usageWindows(reading.windows ?? [], model);
-    const rule = stopRules?.[stopRuleKey(kind, a.id)] ?? a.stop_rule ?? null;
-    readAccounts.push({ id: a.id, rule, matched, rawWindows });
+    const described = describedLimitWindows(reading, model);
+    if (described === null) {
+      if (reading?.state !== "error") hasChecking = true;
+      continue;
+    }
+    const cleanRule = parseStopRule(stopRules?.[stopRuleKey(kind, a.id)] ?? a.stop_rule ?? null);
+    readAccounts.push({
+      id: a.id,
+      cleanRule,
+      readingWindows: reading?.windows ?? [],
+      activeScopes: described.activeScopes,
+      items: described.items,
+    });
   }
   if (readAccounts.length === 0) return hasChecking ? null : [];
 
@@ -492,56 +665,60 @@ export function modelTotalWindows({
   const buckets = new Map();
   for (const acct of readAccounts) {
     const byGroup = new Map();
-    for (const w of acct.matched) {
-      const span = w.span ?? w.name;
-      const family = w.family ?? "";
+    for (const item of acct.items) {
+      const span = item.span ?? item.name;
+      const family = item.family ?? "";
       const famKey = family.toLowerCase();
       const key = `${famKey}\0${span}`;
       if (!buckets.has(key)) {
-        buckets.set(key, { name: w.name, span, family, entries: [], soonestReset: null });
+        buckets.set(key, { name: item.name, span, family, entries: [], soonestReset: null });
         bucketOrder.push(key);
       }
-      let spanMap = byGroup.get(famKey);
-      if (!spanMap) {
-        spanMap = new Map();
-        byGroup.set(famKey, spanMap);
+      let group = byGroup.get(famKey);
+      if (!group) {
+        group = { windows: [], spans: new Set() };
+        byGroup.set(famKey, group);
       }
-      const prev = spanMap.get(span);
-      const rawLeft = Math.min(prev?.rawLeft ?? Infinity, w.rawLeft ?? w.left);
-      const limit = !prev || w.left < prev.limit.left ? w : prev.limit;
-      spanMap.set(span, { limit, rawLeft });
+      group.windows.push(item.window);
+      group.spans.add(span);
     }
 
-    for (const [famKey, spanMap] of byGroup) {
-      const partsBySpan = Object.fromEntries(
-        USAGE_SPANS.map((s) => {
-          const p = spanMap.get(s);
-          return [s, p ? { left: Math.round(p.rawLeft) } : null];
-        }),
-      );
+    for (const [famKey, group] of byGroup) {
       const isSubFamily = Boolean(famKey);
-      const groupRaw = isSubFamily
-        ? acct.rawWindows.filter((rw) => usageScope(rw).toLowerCase().includes(famKey))
-        : acct.rawWindows;
-      const fallbackRes = accountReserve({
+      const fallbackReserve = accountReserve({
         fallbackOrder,
         providers,
         kind,
         accountId: acct.id,
-        windows: groupRaw.length > 0 ? groupRaw : acct.rawWindows,
+        windows: group.windows,
         subFamily: isSubFamily,
       });
-      for (const [span, { limit, rawLeft }] of spanMap) {
+      for (const span of group.spans) {
         const key = `${famKey}\0${span}`;
         const bucket = buckets.get(key);
-        const stopRes = stopRuleReserve({ rule: acct.rule, spanName: span, partsBySpan });
-        const reserve = Math.max(fallbackRes, stopRes);
-        const allowance = limit.left < rawLeft ? limit : null;
-        bucket.entries.push({ left: Math.round(rawLeft), reserve, allowance });
-        // Soonest future refill among accounts that can add usable quota (not
-        // already at 100% left and not 100%-reserved).
-        if (reserve < 100 && limit.left < 100 && limit.resetsIn != null && limit.resetsIn > 0) {
-          bucket.soonestReset = bucket.soonestReset === null ? limit.resetsIn : Math.min(bucket.soonestReset, limit.resetsIn);
+        const entry = measureAccountSpan({
+          groupWindows: group.windows,
+          readingWindows: acct.readingWindows,
+          activeScopes: acct.activeScopes,
+          spanName: span,
+          cleanRule: acct.cleanRule,
+          fallbackReserve,
+          at: now,
+        });
+        if (!entry) continue;
+        bucket.entries.push(entry);
+        const nextIn = nextUsableIncreaseIn({
+          groupWindows: group.windows,
+          readingWindows: acct.readingWindows,
+          activeScopes: acct.activeScopes,
+          spanName: span,
+          cleanRule: acct.cleanRule,
+          fallbackReserve,
+          base: entry,
+          now,
+        });
+        if (nextIn !== null) {
+          bucket.soonestReset = bucket.soonestReset === null ? nextIn : Math.min(bucket.soonestReset, nextIn);
         }
       }
     }
@@ -556,7 +733,6 @@ export function modelTotalWindows({
       name: bucket.name,
       left: combined.left,
       bar: combined.bar,
-      ...(combined.estimated ? { estimated: true } : {}),
       resetsIn: bucket.soonestReset,
       total: true,
       ...(bucket.family ? { family: bucket.family } : {}),

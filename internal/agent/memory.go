@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -14,7 +15,7 @@ import (
 
 const memoryIndexLimit = 25_000 // what Claude Code loads of MEMORY.md
 
-// essentialLimit caps the full text of essential memories given to sub-agents.
+// essentialLimit caps the full text of essential memories sent per turn.
 const essentialLimit = 12_000
 
 func memoryDir() string {
@@ -33,35 +34,63 @@ const sharedMemoryEnv = "CRUSH_SHARED_MEMORY"
 func sharedMemoryOff() bool      { return os.Getenv(sharedMemoryEnv) == "off" }
 func sharedMemoryReadOnly() bool { return os.Getenv(sharedMemoryEnv) == "readonly" }
 
+// Keep the session index separate from the notes refreshed on every turn.
+type memoryPrompt struct {
+	index     string
+	essential string
+}
+
+func (m memoryPrompt) prefix(includeIndex bool) string {
+	if !includeIndex {
+		return m.essential
+	}
+	if m.essential == "" {
+		return m.index
+	}
+	return m.index + "\n\n" + m.essential
+}
+
 // memoryInstructions tells a CLI where the shared memory is, what's in it
 // and how to add to it. Sub-agents only read it. It's empty when there is
 // no memory yet, or when CRUSH_SHARED_MEMORY=off.
-func memoryInstructions(workingDir string, subAgent bool) string {
+func memoryInstructions(workingDir string, subAgent bool) memoryPrompt {
 	if testing.Testing() || sharedMemoryOff() {
-		return ""
+		return memoryPrompt{}
 	}
-	return formatMemoryInstructions(memoryDir(), workingDir, subAgent || sharedMemoryReadOnly())
+	return formatMemoryInstructions(memoryDir(), workingDir, subAgent)
 }
 
-func formatMemoryInstructions(dir, workingDir string, subAgent bool) string {
+func formatMemoryInstructions(dir, workingDir string, subAgent bool) memoryPrompt {
 	data, err := os.ReadFile(filepath.Join(dir, "MEMORY.md"))
 	if err != nil {
-		return ""
+		return memoryPrompt{}
 	}
 	scope := newMemoryScope(workingDir)
 	index, allowed := scope.filter(string(data))
+	var hidden map[string]bool
+	if subAgent {
+		hidden = make(map[string]bool)
+	}
+	essential := essentialMemories(dir, essentialLimit, allowed, scope, hidden)
+	if len(hidden) > 0 {
+		var visible strings.Builder
+		for line := range strings.SplitAfterSeq(index, "\n") {
+			link := memoryLink.FindStringSubmatch(strings.TrimSpace(line))
+			if link == nil || !hidden[filepath.Base(link[1])] {
+				visible.WriteString(line)
+			}
+		}
+		index = withoutHiddenLinks(visible.String(), hidden)
+		essential = withoutHiddenLinks(essential, hidden)
+	}
 	if len(index) > memoryIndexLimit {
 		index = index[:strings.LastIndexByte(index[:memoryIndexLimit], '\n')+1]
 	}
 	write := memoryWriteRules
-	if subAgent {
-		write = "The memory is read-only for you as a sub-agent: don't write to it. If you learn something worth remembering, say so in your final report."
-		// Sub-agents rarely open memory files, so must-follow rules come in full.
-		if essential := essentialMemories(dir, essentialLimit, allowed, scope); essential != "" {
-			write += "\n\n" + essential
-		}
+	if subAgent || sharedMemoryReadOnly() {
+		write = "The memory is read-only for you: don't write to it. If you learn something worth remembering, say so in your final report."
 	}
-	return fmt.Sprintf(`<shared_memory>
+	instructions := fmt.Sprintf(`<shared_memory>
 You share a persistent, file-based memory with the other agents the user runs (Claude Code and every agent CLI in Crush). It lives in %s. The general and current project entries from its index, MEMORY.md, are below, one line per memory file.
 
 Read a memory file when its line looks relevant to the task. Follow feedback memories as the user's standing instructions. Memories reflect what was true when they were written: if one names a file, function or flag, check it still exists before relying on it.
@@ -72,11 +101,31 @@ Read a memory file when its line looks relevant to the task. Follow feedback mem
 %s
 </MEMORY.md>
 </shared_memory>`, dir, write, index)
+	return memoryPrompt{index: instructions, essential: essential}
+}
+
+// A visible note may point to a main-only note, including one read later.
+var memoryReference = regexp.MustCompile(`\[\[([^]\n]+)\]\]|\[[^]\n]*\]\(([^()\n]+\.md)\)`)
+
+func withoutHiddenLinks(text string, hidden map[string]bool) string {
+	return memoryReference.ReplaceAllStringFunc(text, func(link string) string {
+		match := memoryReference.FindStringSubmatch(link)
+		name := match[2]
+		if match[1] != "" {
+			name, _, _ = strings.Cut(match[1], "|")
+			name, _, _ = strings.Cut(name, "#")
+			name = strings.TrimSuffix(name, ".md") + ".md"
+		}
+		if hidden[filepath.Base(name)] {
+			return ""
+		}
+		return link
+	})
 }
 
 // essentialMemories includes applicable memories marked essential up to limit
 // bytes. One that doesn't fit is only named, so the agent knows to read it.
-func essentialMemories(dir string, limit int, allowed map[string]bool, scope memoryScope) string {
+func essentialMemories(dir string, limit int, allowed map[string]bool, scope memoryScope, hidden map[string]bool) string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return ""
@@ -91,7 +140,11 @@ func essentialMemories(dir string, limit int, allowed map[string]bool, scope mem
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		body, essential := essentialBody(string(data))
+		body, essential, mainOnly := memoryBody(string(data))
+		if hidden != nil && mainOnly {
+			hidden[e.Name()] = true
+			continue
+		}
 		if err != nil || !essential {
 			continue
 		}
@@ -118,22 +171,26 @@ func essentialMemories(dir string, limit int, allowed map[string]bool, scope mem
 	return out + "</essential_memories>"
 }
 
-// essentialBody returns a memory's text without its frontmatter, and whether
-// that frontmatter has "essential: true".
-func essentialBody(memory string) (string, bool) {
-	if !strings.HasPrefix(memory, "---\n") {
-		return "", false
+// Read flags independently so an ordinary note can also be main-only.
+// Match only the header. Older notes can contain unquoted colons in descriptions.
+func memoryBody(memory string) (body string, essential, mainOnly bool) {
+	header, ok := strings.CutPrefix(memory, "---\n")
+	if !ok {
+		return "", false, false
 	}
-	front, body, found := strings.Cut(memory[4:], "\n---\n")
-	if !found {
-		return "", false
+	front, body, ok := strings.Cut(header, "\n---\n")
+	if !ok {
+		return "", false, false
 	}
-	for _, line := range strings.Split(front, "\n") {
-		if strings.TrimSpace(line) == "essential: true" {
-			return strings.TrimSpace(body), true
+	for line := range strings.SplitSeq(front, "\n") {
+		switch strings.TrimSpace(line) {
+		case "essential: true":
+			essential = true
+		case "main_only: true":
+			mainOnly = true
 		}
 	}
-	return "", false
+	return strings.TrimSpace(body), essential, mainOnly
 }
 
 const memoryWriteRules = `Save a memory when you learn something worth keeping across sessions, or when the user asks you to remember something:
@@ -152,6 +209,7 @@ metadata:
 ---
 <the fact; link related memories with [[their-name]]>
 
-Add "  essential: true" under metadata only when the user marks a rule as must-follow: sub-agents then get its full text, so keep those memories few and short.
+Add "  essential: true" under metadata only when the user marks a rule as must-follow. Crush sends these notes every turn within a size limit, so keep them short.
+Add "  main_only: true" under metadata to keep any note and its index entry out of helper prompts.
 
 Before saving, check for a file that already covers it and update that one instead; delete memories that turn out to be wrong. After writing a file, add a one-line pointer to MEMORY.md under the right section ("General", or "Project: <path>" for project-only facts): - [Title](file.md) — hook. In a general memory, put project-specific details under a "## Project: <path>" heading. Never put memory content in MEMORY.md itself.`

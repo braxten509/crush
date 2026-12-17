@@ -678,7 +678,7 @@ func (t *turn) buildSystemPrompt() ([]fantasy.AgentTool, string, error) {
 		systemPrompt += "\n\n" + note
 	}
 	if !t.isCLI && a.cfg != nil && a.cfg.Config().Options != nil && a.cfg.Config().Options.DisableInstructionFiles {
-		systemPrompt += "\n\n" + sharedCLIInstructions + "\n\n" + memoryInstructions(t.workDir, a.isSubAgent)
+		systemPrompt += "\n\n" + sharedCLIInstructions + "\n\n" + memoryInstructions(t.workDir, a.isSubAgent).prefix(true)
 		if a.tasks != nil && !a.isSubAgent {
 			systemPrompt += "\n\n" + a.tasks.instructions()
 		}

@@ -132,9 +132,11 @@ func (a *sessionAgent) cliStream(m *cliagent.Model, call SessionAgentCall, hando
 			if a.tasks != nil && m.Kind != config.TypeClaudeCode && (resume == "" || !link.Tasks || link.TaskInstructionsHash != tc.taskInstructionsHash) {
 				text = tc.taskInstructions + "\n\n" + text
 			}
-			if m.Kind != config.TypeClaudeCode && tc.memory != "" && (resume == "" || !link.SharedInstructions) {
-				text = tc.memory + "\n\n" + text
-			} else if fork != nil && m.Kind != config.TypeClaudeCode && tc.folderNote != "" {
+			includeIndex := m.Kind != config.TypeClaudeCode && (resume == "" || !link.SharedInstructions)
+			if notes := tc.memory.prefix(includeIndex); notes != "" {
+				text = notes + "\n\n" + text
+			}
+			if !includeIndex && fork != nil && m.Kind != config.TypeClaudeCode && tc.folderNote != "" {
 				// A forked session keeps the parent's shared instructions, so
 				// tell it its new scratch folder and parent-folder access.
 				text = tc.folderNote + "\n\n" + text
@@ -287,7 +289,7 @@ type cliTurnContext struct {
 	instructions         string
 	taskInstructions     string
 	taskInstructionsHash string
-	memory               string
+	memory               memoryPrompt
 	folderNote           string
 }
 
@@ -315,9 +317,10 @@ func (a *sessionAgent) cliTurnContext(m *cliagent.Model, sessionID string) cliTu
 	if a.isSubAgent {
 		shared += "\n\n" + subAgentCommandNote
 	}
-	c.memory = shared + "\n\n" + memoryInstructions(m.Dir, a.isSubAgent)
-	if m.Kind == config.TypeClaudeCode && c.memory != "" {
-		c.instructions = c.memory + "\n\n" + c.instructions
+	c.memory = memoryInstructions(m.Dir, a.isSubAgent)
+	c.memory.index = shared + "\n\n" + c.memory.index
+	if m.Kind == config.TypeClaudeCode {
+		c.instructions = c.memory.index + "\n\n" + c.instructions
 	}
 	return c
 }

@@ -1,11 +1,13 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
+	"charm.land/fantasy/providers/openai"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/require"
@@ -364,4 +366,38 @@ func TestUpdateSessionUsageAddsProviderCost(t *testing.T) {
 	require.Equal(t, int64(1000), currentSession.PromptTokens)
 	require.Equal(t, int64(2000), currentSession.CompletionTokens)
 	require.False(t, currentSession.EstimatedUsage)
+}
+
+func TestUpdateSessionUsageUsesReportedCostUSDAndFallsBack(t *testing.T) {
+	t.Parallel()
+
+	agent := &sessionAgent{}
+	model := Model{CatwalkCfg: catwalk.Model{
+		Pricing: catwalk.Pricing{Input: 3, Output: 7.5, CacheHit: 0.75},
+	}}
+	usage := fantasy.Usage{InputTokens: 100_000, CacheReadTokens: 400_000, OutputTokens: 20_000}
+
+	// When OrcaRouter returns usage.cost_usd, Crush adds that exact amount.
+	withCost := &session.Session{ID: "with-cost", Cost: 1.0}
+	meta := fantasy.ProviderMetadata{
+		openai.Name: &openai.ProviderMetadata{
+			ExtraFields: map[string]json.RawMessage{"cost_usd": json.RawMessage(`2.85`)},
+		},
+	}
+	agent.updateSessionUsage(model, withCost, usage, agent.openrouterCost(meta), false)
+	require.InDelta(t, 3.85, withCost.Cost, 1e-12)
+
+	// When cost_usd is absent or null, Crush falls back to local token + cache-hit rates.
+	fallback := &session.Session{ID: "fallback", Cost: 1.0}
+	emptyMeta := fantasy.ProviderMetadata{openai.Name: &openai.ProviderMetadata{}}
+	agent.updateSessionUsage(model, fallback, usage, agent.openrouterCost(emptyMeta), false)
+	// 0.1M * $3 + 0.4M * $0.75 + 0.02M * $7.50 = $0.30 + $0.30 + $0.15 = $0.75.
+	require.InDelta(t, 1.75, fallback.Cost, 1e-12)
+
+	nullMeta := fantasy.ProviderMetadata{
+		openai.Name: &openai.ProviderMetadata{
+			ExtraFields: map[string]json.RawMessage{"cost_usd": json.RawMessage(`null`)},
+		},
+	}
+	require.Nil(t, agent.openrouterCost(nullMeta))
 }

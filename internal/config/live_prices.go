@@ -14,9 +14,11 @@ import (
 // the shipped or hardcoded price only when none does (owner, 2026-11-15).
 // Which live price applies depends on who sells the model:
 //
-//   - A provider whose own API reports prices (OpenRouter, OrcaRouter,
-//     Tinfoil, Abacus, LiteLLM ...) already carries them: that is
-//     what it bills, so it is left alone here.
+//   - A provider whose own API reports prices (OpenRouter, Tinfoil, Abacus,
+//     LiteLLM ...) already carries them: that is what it bills, so it is left
+//     alone here. OrcaRouter saves chosen models locally with auto-discovery
+//     off, so its saved fallback prices are refreshed daily from OrcaRouter's
+//     own public price lists.
 //   - A model's maker selling it on its own API (Anthropic, Google,
 //     OpenAI, xAI, DeepSeek ...) takes the price of the maker's own
 //     endpoint in OpenRouter's public endpoint list for the model (see
@@ -152,10 +154,21 @@ func (c *Config) livePriceWants(resolver VariableResolver) []discover.LivePriceW
 }
 
 // makerOf is the OpenRouter vendor of the maker whose own API the provider
-// talks to, billed per use, or empty for any other provider.
+// talks to, LivePriceVendorOrcaRouter for OrcaRouter accounts, or empty for
+// any other provider.
 func makerOf(id string, pc ProviderConfig, resolver VariableResolver) string {
 	if pc.Disable || pc.FlatRate || IsCLIProviderType(pc.Type) {
 		return ""
+	}
+	orca := pc
+	if orca.ID == "" {
+		orca.ID = id
+	}
+	if resolved, err := resolver.ResolveValue(orca.BaseURL); err == nil && strings.TrimSpace(resolved) != "" {
+		orca.BaseURL = strings.TrimSpace(resolved)
+	}
+	if IsOrcaRouterProvider(orca) {
+		return discover.LivePriceVendorOrcaRouter
 	}
 	return providerMaker(id, pc, resolver)
 }

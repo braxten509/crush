@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -105,14 +106,87 @@ func OrcaRouterCatalog(ctx context.Context, baseURL, apiKey string, headers map[
 		entry.Architecture.InputModalities = price.InputModalities
 		entry.SupportedParameters = price.SupportedParameters
 		model := orcaRouterCatwalkModel(entry)
-		if price.QuotaType == 0 {
-			model.Pricing.Input = price.ModelRatio * 2
-			model.Pricing.Output = model.Pricing.Input * price.CompletionRatio
-			model.Pricing.CacheHit = model.Pricing.Input * price.CacheRatio
+		if p, ok := orcaRouterPriceToPricing(price); ok {
+			model.Pricing = p
 		}
 		models = append(models, model)
 	}
 	return models, nil
+}
+
+// orcaRouterPriceToPricing converts one per-token /api/pricing entry into
+// per-million-token rates, keeping explicit $0 free models while skipping
+// per-request (quota_type != 0) or negative entries.
+func orcaRouterPriceToPricing(price orcaRouterPrice) (catwalk.Pricing, bool) {
+	if price.QuotaType != 0 || price.ModelRatio < 0 {
+		return catwalk.Pricing{}, false
+	}
+	in := price.ModelRatio * 2
+	return catwalk.Pricing{
+		Input:    in,
+		Output:   in * max(price.CompletionRatio, 0),
+		CacheHit: in * max(price.CacheRatio, 0),
+	}, true
+}
+
+// orcaRouterModelHasPricing reports whether a /models entry states an explicit
+// non-negative token price (including "0" for free models), as opposed to
+// omitting pricing or using "-1" on a dynamic router.
+func orcaRouterModelHasPricing(entry openRouterModel) bool {
+	prompt := strings.TrimSpace(entry.Pricing.Prompt)
+	completion := strings.TrimSpace(entry.Pricing.Completion)
+	if prompt == "" && completion == "" {
+		return false
+	}
+	for _, raw := range []string{prompt, completion} {
+		if raw == "" {
+			continue
+		}
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil || v < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// readOrcaRouterLivePrices reads OrcaRouter's public /models and /api/pricing
+// endpoints and indexes every per-token model's price by LivePriceKey.
+func readOrcaRouterLivePrices(ctx context.Context, baseURL string) (map[string]catwalk.Pricing, error) {
+	base := strings.TrimRight(baseURL, "/")
+	var modelList struct {
+		Data []orcaRouterModel `json:"data"`
+	}
+	if err := getJSON(ctx, base+"/models", &modelList); err != nil {
+		return nil, err
+	}
+	var priceList struct {
+		Data []orcaRouterPrice `json:"data"`
+	}
+	root := strings.TrimSuffix(base, "/v1")
+	if err := getJSON(ctx, root+"/api/pricing", &priceList); err != nil {
+		return nil, err
+	}
+	prices := make(map[string]catwalk.Pricing, len(modelList.Data)+len(priceList.Data))
+	for _, entry := range modelList.Data {
+		if entry.ID == "" || !orcaRouterModelHasPricing(entry.openRouterModel) {
+			continue
+		}
+		prices[LivePriceKey(LivePriceVendorOrcaRouter, entry.ID)] = openRouterPricing(entry.openRouterModel)
+	}
+	for _, entry := range priceList.Data {
+		if entry.ModelName == "" {
+			continue
+		}
+		key := LivePriceKey(LivePriceVendorOrcaRouter, entry.ModelName)
+		if _, exists := prices[key]; exists {
+			continue
+		}
+		if p, ok := orcaRouterPriceToPricing(entry); ok {
+			prices[key] = p
+		}
+	}
+	return prices, nil
 }
 
 // orcaRouterPrices reads OrcaRouter's public price list, which sits beside

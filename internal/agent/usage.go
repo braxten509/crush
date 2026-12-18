@@ -2,6 +2,7 @@ package agent
 
 import (
 	"log/slog"
+	"math"
 	"strconv"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -16,16 +17,33 @@ import (
 )
 
 func (a *sessionAgent) openrouterCost(metadata fantasy.ProviderMetadata) *float64 {
-	openrouterMetadata, ok := metadata[openrouter.Name]
-	if !ok {
-		return nil
+	if openrouterMetadata, ok := metadata[openrouter.Name]; ok {
+		if opts, ok := openrouterMetadata.(*openrouter.ProviderMetadata); ok {
+			return &opts.Usage.Cost
+		}
 	}
+	if openaiMeta, ok := metadata[openai.Name]; ok {
+		if pm, ok := openaiMeta.(*openai.ProviderMetadata); ok {
+			return usageReportedCost(pm)
+		}
+	}
+	return nil
+}
 
-	opts, ok := openrouterMetadata.(*openrouter.ProviderMetadata)
-	if !ok {
-		return nil
+// usageReportedCost returns a provider-reported dollar cost from OpenAI-style
+// usage extra fields (OrcaRouter's cost_usd, or OpenRouter-style cost), or nil
+// when absent or invalid.
+func usageReportedCost(pm *openai.ProviderMetadata) *float64 {
+	for _, key := range []string{"cost_usd", "cost"} {
+		var cost *float64
+		if pm.ExtraField(key, &cost) && cost != nil && !math.IsNaN(*cost) && !math.IsInf(*cost, 0) && *cost >= 0 {
+			return cost
+		}
+		if parsed := extraFieldFloat(pm, key); parsed != nil && !math.IsNaN(*parsed) && !math.IsInf(*parsed, 0) && *parsed >= 0 {
+			return parsed
+		}
 	}
-	return &opts.Usage.Cost
+	return nil
 }
 
 // stepsOpenrouterCost sums the OpenRouter-reported cost of every step, or

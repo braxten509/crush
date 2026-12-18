@@ -502,6 +502,17 @@ func (b Builder) buildProvider(providerCfg config.ProviderConfig, model config.S
 		headers["x-cmd-zdr"] = "1"
 	}
 
+	// Ask OrcaRouter to include its exact billed dollar amount on every reply
+	// (usage.cost_usd) so chat costs match the OrcaRouter panel.
+	if config.IsOrcaRouterProvider(providerCfg) {
+		for k := range headers {
+			if strings.EqualFold(k, "x-orcarouter-include-cost") {
+				delete(headers, k)
+			}
+		}
+		headers["X-OrcaRouter-Include-Cost"] = "true"
+	}
+
 	if config.IsCLIProviderType(providerCfg.Type) {
 		options := b.Config.Config().Options
 		return cliagent.NewProvider(providerCfg.Type, b.Config.WorkingDir(), options.DataDirectory, b.Permissions, b.History, model.ServiceTier, model.Ultracode, model.Account, options.OpenCodeZenFreeDeepSeekFullContext), nil

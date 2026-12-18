@@ -35,6 +35,11 @@ import (
 // file and used at once, and RefreshLivePrices reads a fresh one in the
 // background, after which the config reloads.
 
+// LivePriceVendorOrcaRouter is the LivePriceWant vendor tag for OrcaRouter
+// accounts, whose saved models refresh their fallback prices from OrcaRouter's
+// own public /models and /api/pricing endpoints.
+const LivePriceVendorOrcaRouter = "orcarouter"
+
 // publicModelsURL is OpenRouter's public model list. Tests leave it empty
 // so they never reach the network.
 var publicModelsURL = func() string {
@@ -42,6 +47,15 @@ var publicModelsURL = func() string {
 		return ""
 	}
 	return "https://openrouter.ai/api/v1/models"
+}()
+
+// orcaRouterPricesURL is OrcaRouter's public API base URL. Tests leave it
+// empty so they never reach the network.
+var orcaRouterPricesURL = func() string {
+	if testing.Testing() {
+		return ""
+	}
+	return "https://api.orcarouter.ai/v1"
 }()
 
 const (
@@ -114,7 +128,7 @@ func LivePrices(path string) map[string]catwalk.Pricing {
 // path, and reports whether any price changed. After a failed read the
 // next try waits a while; the old prices stay meanwhile.
 func RefreshLivePrices(ctx context.Context, path string, wants []LivePriceWant) (bool, error) {
-	if publicModelsURL == "" {
+	if publicModelsURL == "" && orcaRouterPricesURL == "" {
 		return false, nil
 	}
 	refreshMu.Lock()
@@ -123,25 +137,53 @@ func RefreshLivePrices(ctx context.Context, path string, wants []LivePriceWant) 
 	now := time.Now()
 	publicPrices.Lock()
 	loadSavedPrices(path)
-	due := map[string]LivePriceWant{}
+	makerDue := map[string]LivePriceWant{}
+	orcaDue := map[string]LivePriceWant{}
 	for _, want := range wants {
-		if makerEndpointTags[want.Vendor] == "" {
+		isOrca := want.Vendor == LivePriceVendorOrcaRouter
+		if isOrca {
+			if orcaRouterPricesURL == "" {
+				continue
+			}
+		} else if publicModelsURL == "" || makerEndpointTags[want.Vendor] == "" {
 			continue
 		}
 		key := LivePriceKey(want.Vendor, want.ID)
 		if looked, ok := publicPrices.read.Looked[key]; !ok || now.Sub(looked) >= livePricesTTL {
-			due[key] = want
+			if isOrca {
+				orcaDue[key] = want
+			} else {
+				makerDue[key] = want
+			}
 		}
 	}
 	waiting := now.Before(publicPrices.retryAt)
 	publicPrices.Unlock()
-	if len(due) == 0 || waiting {
+	if (len(makerDue) == 0 && len(orcaDue) == 0) || waiting {
 		return false, nil
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, livePricesTimeout)
 	defer cancel()
-	found, looked, err := lookUpMakerPrices(ctx, due)
+	found := map[string]catwalk.Pricing{}
+	looked := map[string]bool{}
+	var err error
+	if len(makerDue) > 0 {
+		mFound, mLooked, mErr := lookUpMakerPrices(ctx, makerDue)
+		maps.Copy(found, mFound)
+		maps.Copy(looked, mLooked)
+		if mErr != nil {
+			err = mErr
+		}
+	}
+	if len(orcaDue) > 0 {
+		oFound, oLooked, oErr := lookUpOrcaRouterPrices(ctx, orcaDue)
+		maps.Copy(found, oFound)
+		maps.Copy(looked, oLooked)
+		if oErr != nil && err == nil {
+			err = oErr
+		}
+	}
 
 	publicPrices.Lock()
 	defer publicPrices.Unlock()
@@ -224,6 +266,24 @@ func lookUpMakerPrices(ctx context.Context, due map[string]LivePriceWant) (map[s
 	}
 	wg.Wait()
 	return found, looked, firstErr
+}
+
+// lookUpOrcaRouterPrices reads OrcaRouter's public price lists once and returns
+// the current prices for every due OrcaRouter model.
+func lookUpOrcaRouterPrices(ctx context.Context, due map[string]LivePriceWant) (map[string]catwalk.Pricing, map[string]bool, error) {
+	all, err := readOrcaRouterLivePrices(ctx, orcaRouterPricesURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	found := make(map[string]catwalk.Pricing, len(due))
+	looked := make(map[string]bool, len(due))
+	for key := range due {
+		looked[key] = true
+		if p, ok := all[key]; ok {
+			found[key] = p
+		}
+	}
+	return found, looked, nil
 }
 
 // readPublicModelIDs maps LivePriceKey to OpenRouter's id for every model
@@ -360,6 +420,9 @@ var priceDateSuffix = regexp.MustCompile(`-\d{8}$`)
 // maker's price.
 func LivePriceKey(vendor, id string) string {
 	id = strings.ToLower(strings.TrimSpace(id))
+	if strings.EqualFold(vendor, LivePriceVendorOrcaRouter) {
+		return LivePriceVendorOrcaRouter + "/" + id
+	}
 	if i := strings.LastIndex(id, "/"); i >= 0 {
 		id = id[i+1:]
 	}

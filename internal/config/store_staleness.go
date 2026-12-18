@@ -148,11 +148,17 @@ func (s *ConfigStore) captureStalenessSnapshotLocked(paths []string) {
 		}
 	}
 
-	// The CLI model list is tracked too: a background refresh rewrites it
-	// with models and effort levels the running app has not loaded yet, and
-	// its watcher reloads on a change (owner, 2026-10-22).
+	// The CLI model list and live effort cache are tracked too: a background
+	// refresh in any workspace rewrites them with models and effort levels
+	// sibling workspaces have not loaded yet, and their watcher reloads on a
+	// change (owner, 2026-10-22).
 	if cache := cliModelCachePath(); cache != "" {
 		if abs, err := filepath.Abs(cache); err == nil {
+			seen[abs] = struct{}{}
+		}
+	}
+	if efforts := liveEffortsPath(s.discoveryCacheDir()); efforts != "" {
+		if abs, err := filepath.Abs(efforts); err == nil {
 			seen[abs] = struct{}{}
 		}
 	}

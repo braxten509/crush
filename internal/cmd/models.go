@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"slices"
 	"sort"
@@ -39,13 +40,19 @@ crush models --json`,
 
 		dataDir, _ := cmd.Flags().GetString("data-dir")
 		debug, _ := cmd.Flags().GetBool("debug")
-		if refresh, _ := cmd.Flags().GetBool("refresh"); refresh {
+		refresh, _ := cmd.Flags().GetBool("refresh")
+		if refresh {
 			config.RefreshCLIModels()
 		}
 
 		cfg, err := config.Init(cmd.Context(), cwd, dataDir, debug)
 		if err != nil {
 			return err
+		}
+		if refresh {
+			if _, err := cfg.RefreshLiveEfforts(cmd.Context()); err != nil {
+				slog.Warn("Failed to refresh live model effort levels", "error", err)
+			}
 		}
 
 		term := strings.ToLower(strings.Join(args, " "))

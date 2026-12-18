@@ -181,16 +181,21 @@ func (s *ConfigStore) RefreshDiscoveredModels(ctx context.Context) (bool, error)
 	s.writeMu.RUnlock()
 
 	dir := s.discoveryCacheDir()
-	// Startup priced the models from the saved live prices without waiting
-	// on the network; a newer read reaches them through the reload.
+	// Startup priced and sized the models from the saved live snapshots
+	// without waiting on the network; a newer read reaches them through the
+	// reload.
 	wants := s.Config().livePriceWants(resolver)
 	changed, err := discover.RefreshLivePrices(ctx, livePricesPath(dir), wants)
 	if err != nil {
 		slog.Warn("Failed to read live model prices", "error", err)
 	}
+	effortsChanged, effortsErr := discover.RefreshLiveEfforts(ctx, liveEffortsPath(dir), s.Config().liveEffortVendors(resolver), false)
+	if effortsErr != nil {
+		slog.Warn("Failed to read live model effort levels", "error", effortsErr)
+	}
 
 	// A change an earlier refresh saved but failed to reload is still owed.
-	changed = changed || s.reloadOwed.Load()
+	changed = changed || effortsChanged || s.reloadOwed.Load()
 	if len(jobs) == 0 {
 		if !changed {
 			return false, nil

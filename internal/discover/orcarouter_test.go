@@ -11,8 +11,9 @@ import (
 
 // OrcaRouter's own /models list fills the "+ Add model" sheet (owner,
 // 2026-10-27): every chat model, its own auto-pick routers too (owner,
-// 2026-10-28), names without the vendor word, and Low, Medium, High for
-// every model that thinks. Voice, picture and search-index models stay out.
+// 2026-10-28), names without the vendor word, and dynamic effort levels
+// (falling back to Low, Medium, High, Max when neither OrcaRouter nor a live
+// public list names levels). Voice, picture and search-index models stay out.
 func TestOrcaRouterCatalog(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/pricing" {
@@ -72,12 +73,12 @@ func TestOrcaRouterCatalog(t *testing.T) {
 	require.InDelta(t, 50, fable.Pricing.Output, 1e-9)
 	require.InDelta(t, 1, fable.Pricing.CacheHit, 1e-9)
 	require.True(t, fable.CanReason())
-	require.Equal(t, []string{"low", "medium", "high"}, fable.ReasoningEffortLevels())
+	require.Equal(t, []string{"low", "medium", "high", "max"}, fable.ReasoningEffortLevels())
 	require.Equal(t, "medium", fable.Reasoning.DefaultEffortLevel)
 
 	glm := models[4]
 	require.True(t, glm.CanReason(), "reasoning_effort alone counts as thinking")
-	require.Equal(t, []string{"low", "medium", "high"}, glm.ReasoningEffortLevels())
+	require.Equal(t, []string{"low", "medium", "high", "max"}, glm.ReasoningEffortLevels())
 	require.EqualValues(t, 16000, glm.DefaultMaxTokens)
 
 	plain := models[5]
@@ -133,7 +134,7 @@ func TestOrcaRouterCatalogLockedModels(t *testing.T) {
 	require.InDelta(t, 7.5, zero.Pricing.Output, 1e-9)
 	require.InDelta(t, 0.75, zero.Pricing.CacheHit, 1e-9)
 	require.True(t, zero.CanReason())
-	require.Equal(t, []string{"low", "medium", "high"}, zero.ReasoningEffortLevels())
+	require.Equal(t, []string{"low", "medium", "high", "max"}, zero.ReasoningEffortLevels())
 	require.Equal(t, "medium", zero.Reasoning.DefaultEffortLevel)
 
 	glm := models[2]

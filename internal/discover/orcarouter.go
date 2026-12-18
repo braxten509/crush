@@ -14,10 +14,6 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 )
 
-// orcaRouterEfforts are the effort levels every OrcaRouter model that
-// thinks gets (owner, 2026-10-27): its list names none per model.
-var orcaRouterEfforts = []string{"low", "medium", "high"}
-
 type orcaRouterModel struct {
 	openRouterModel
 	// MaxCompletionTokens is OrcaRouter's own reply cap, beside the
@@ -27,6 +23,10 @@ type orcaRouterModel struct {
 	// model; many chat models list no parameters at all.
 	EndpointTypes        []string `json:"supported_endpoint_types"`
 	EndpointCapabilities []string `json:"endpoint_capabilities"`
+	// SupportedEfforts and DefaultEffort accept flat effort metadata if
+	// OrcaRouter exposes it outside the nested reasoning object.
+	SupportedEfforts []string `json:"supported_efforts"`
+	DefaultEffort    string   `json:"default_effort"`
 }
 
 // orcaRouterChat reports whether a model takes chat requests: one that
@@ -48,16 +48,19 @@ func orcaRouterChat(entry orcaRouterModel) bool {
 // output and cached input are the input price times their own ratio. A
 // quota type other than 0 is priced per request, not per token.
 type orcaRouterPrice struct {
-	ModelName           string   `json:"model_name"`
-	DisplayName         string   `json:"display_name"`
-	QuotaType           int      `json:"quota_type"`
-	ModelRatio          float64  `json:"model_ratio"`
-	CompletionRatio     float64  `json:"completion_ratio"`
-	CacheRatio          float64  `json:"cache_ratio"`
-	ContextLength       int64    `json:"context_length"`
-	MaxCompletionTokens int64    `json:"max_completion_tokens"`
-	InputModalities     []string `json:"input_modalities"`
-	SupportedParameters []string `json:"supported_parameters"`
+	ModelName           string               `json:"model_name"`
+	DisplayName         string               `json:"display_name"`
+	QuotaType           int                  `json:"quota_type"`
+	ModelRatio          float64              `json:"model_ratio"`
+	CompletionRatio     float64              `json:"completion_ratio"`
+	CacheRatio          float64              `json:"cache_ratio"`
+	ContextLength       int64                `json:"context_length"`
+	MaxCompletionTokens int64                `json:"max_completion_tokens"`
+	InputModalities     []string             `json:"input_modalities"`
+	SupportedParameters []string             `json:"supported_parameters"`
+	Reasoning           *openRouterReasoning `json:"reasoning"`
+	SupportedEfforts    []string             `json:"supported_efforts"`
+	DefaultEffort       string               `json:"default_effort"`
 }
 
 // OrcaRouterCatalog lists OrcaRouter's models from its /models list, which
@@ -84,6 +87,14 @@ func OrcaRouterCatalog(ctx context.Context, baseURL, apiKey string, headers map[
 	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
 		return nil, fmt.Errorf("reading the OrcaRouter catalog: %w", err)
 	}
+	effortIdx := cachedOrFetchOpenRouterEfforts(ctx)
+	prices := orcaRouterPrices(ctx, baseURL, apiKey, headers, resolver)
+	priceByID := make(map[string]orcaRouterPrice, len(prices))
+	for _, price := range prices {
+		if price.ModelName != "" {
+			priceByID[price.ModelName] = price
+		}
+	}
 	models := make([]catwalk.Model, 0, len(list.Data))
 	listed := make(map[string]bool, len(list.Data))
 	for _, entry := range list.Data {
@@ -91,21 +102,18 @@ func OrcaRouterCatalog(ctx context.Context, baseURL, apiKey string, headers map[
 			continue
 		}
 		listed[entry.ID] = true
-		models = append(models, orcaRouterCatwalkModel(entry))
+		if price, ok := priceByID[entry.ID]; ok {
+			entry = mergeOrcaRouterPriceMeta(entry, price)
+		}
+		models = append(models, orcaRouterCatwalkModel(entry, effortIdx))
 	}
-	for _, price := range orcaRouterPrices(ctx, baseURL, apiKey, headers, resolver) {
+	for _, price := range prices {
 		if price.ModelName == "" || listed[price.ModelName] || !slices.Contains(price.SupportedParameters, "tools") {
 			continue
 		}
 		listed[price.ModelName] = true
-		var entry orcaRouterModel
-		entry.ID = price.ModelName
-		entry.Name = price.DisplayName
-		entry.ContextLength = price.ContextLength
-		entry.MaxCompletionTokens = price.MaxCompletionTokens
-		entry.Architecture.InputModalities = price.InputModalities
-		entry.SupportedParameters = price.SupportedParameters
-		model := orcaRouterCatwalkModel(entry)
+		entry := orcaRouterModelFromPrice(price)
+		model := orcaRouterCatwalkModel(entry, effortIdx)
 		if p, ok := orcaRouterPriceToPricing(price); ok {
 			model.Pricing = p
 		}
@@ -210,23 +218,148 @@ func orcaRouterPrices(ctx context.Context, baseURL, apiKey string, headers map[s
 	return list.Data
 }
 
+// orcaRouterModelFromPrice converts one /api/pricing entry into an
+// orcaRouterModel so both endpoints share the same reasoning logic.
+func orcaRouterModelFromPrice(price orcaRouterPrice) orcaRouterModel {
+	var entry orcaRouterModel
+	entry.ID = price.ModelName
+	entry.Name = price.DisplayName
+	entry.ContextLength = price.ContextLength
+	entry.MaxCompletionTokens = price.MaxCompletionTokens
+	entry.Architecture.InputModalities = price.InputModalities
+	entry.SupportedParameters = price.SupportedParameters
+	entry.Reasoning = price.Reasoning
+	entry.SupportedEfforts = price.SupportedEfforts
+	entry.DefaultEffort = price.DefaultEffort
+	return entry
+}
+
+// orcaRouterReasoningMeta extracts explicit effort levels and reasoning
+// support reported directly by an OrcaRouter entry.
+func orcaRouterReasoningMeta(entry orcaRouterModel) (explicit []string, defaultEffort string, supportsReasoning bool) {
+	if entry.Reasoning != nil {
+		explicit = entry.Reasoning.SupportedEfforts
+		defaultEffort = entry.Reasoning.DefaultEffort
+	}
+	if len(explicit) == 0 && len(entry.SupportedEfforts) > 0 {
+		explicit = entry.SupportedEfforts
+	}
+	if defaultEffort == "" {
+		defaultEffort = entry.DefaultEffort
+	}
+	supportsReasoning = len(explicit) > 0 ||
+		entry.Reasoning != nil ||
+		slices.Contains(entry.SupportedParameters, "reasoning") ||
+		slices.Contains(entry.SupportedParameters, "reasoning_effort")
+	return explicit, defaultEffort, supportsReasoning
+}
+
+// mergeOrcaRouterPriceMeta merges effort metadata from /api/pricing onto a
+// /models entry when /models omits explicit levels or reasoning parameters.
+func mergeOrcaRouterPriceMeta(entry orcaRouterModel, price orcaRouterPrice) orcaRouterModel {
+	if entry.Reasoning == nil && price.Reasoning != nil {
+		entry.Reasoning = price.Reasoning
+	}
+	if len(entry.SupportedEfforts) == 0 && len(price.SupportedEfforts) > 0 {
+		entry.SupportedEfforts = price.SupportedEfforts
+	}
+	if entry.DefaultEffort == "" && price.DefaultEffort != "" {
+		entry.DefaultEffort = price.DefaultEffort
+	}
+	for _, param := range price.SupportedParameters {
+		if (param == "reasoning" || param == "reasoning_effort") && !slices.Contains(entry.SupportedParameters, param) {
+			entry.SupportedParameters = append(entry.SupportedParameters, param)
+		}
+	}
+	return entry
+}
+
+// readOrcaRouterLiveEfforts reads OrcaRouter's public /models and /api/pricing
+// lists and indexes each model's provider-reported effort metadata by
+// lowercased model ID. Both endpoints must succeed so a transient /api/pricing
+// outage never wipes out locked OrcaCyber models from the cache.
+func readOrcaRouterLiveEfforts(ctx context.Context, baseURL string) (map[string]LiveEffort, error) {
+	base := strings.TrimRight(baseURL, "/")
+	var modelList struct {
+		Data []orcaRouterModel `json:"data"`
+	}
+	if err := getJSON(ctx, base+"/models", &modelList); err != nil {
+		return nil, err
+	}
+	var priceList struct {
+		Data []orcaRouterPrice `json:"data"`
+	}
+	root := strings.TrimSuffix(base, "/v1")
+	if err := getJSON(ctx, root+"/api/pricing", &priceList); err != nil {
+		return nil, err
+	}
+
+	efforts := make(map[string]LiveEffort, len(modelList.Data)+len(priceList.Data))
+	record := func(entry orcaRouterModel) {
+		id := strings.ToLower(strings.TrimSpace(entry.ID))
+		if id == "" {
+			return
+		}
+		explicit, def, supports := orcaRouterReasoningMeta(entry)
+		levels, normDef := NormalizeEffortLevels(explicit, def)
+		eff := LiveEffort{
+			Levels:   levels,
+			Default:  cmp.Or(normDef, strings.ToLower(strings.TrimSpace(def))),
+			Thinking: supports,
+		}
+		if !supports && len(entry.SupportedParameters) > 0 {
+			eff.ExplicitNone = true
+		}
+		if prev, exists := efforts[id]; exists {
+			if len(prev.Levels) == 0 && len(eff.Levels) > 0 {
+				prev.Levels = eff.Levels
+				prev.Default = cmp.Or(eff.Default, prev.Default)
+				prev.Thinking = true
+				prev.ExplicitNone = false
+			} else if eff.Thinking && !prev.Thinking {
+				prev.Thinking = true
+				prev.ExplicitNone = false
+			}
+			if prev.Default == "" && eff.Default != "" {
+				prev.Default = eff.Default
+			}
+			efforts[id] = prev
+			return
+		}
+		efforts[id] = eff
+	}
+	for _, entry := range modelList.Data {
+		record(entry)
+	}
+	for _, price := range priceList.Data {
+		record(orcaRouterModelFromPrice(price))
+	}
+	return efforts, nil
+}
+
 // orcaRouterCatwalkModel turns one OrcaRouter entry into a config entry:
-// OpenRouter's conversion, OrcaRouter's own reply cap when top_provider
-// has none, 200K when no size is listed, and Low, Medium, High for every
-// model that thinks.
-func orcaRouterCatwalkModel(entry orcaRouterModel) catwalk.Model {
+// OpenRouter's conversion, OrcaRouter's own reply cap when top_provider has
+// none, 200K when no size is listed, and dynamic effort levels (OrcaRouter's
+// own list first, then the live OpenRouter public catalog, then backup
+// Low/Medium/High/Max for thinking models without a match).
+func orcaRouterCatwalkModel(entry orcaRouterModel, effortIdx *LiveEffortIndex) catwalk.Model {
 	if entry.TopProvider.MaxCompletionTokens <= 0 {
 		entry.TopProvider.MaxCompletionTokens = entry.MaxCompletionTokens
 	}
-	entry.Reasoning = nil
-	model := openRouterCatwalkModel(entry.openRouterModel)
+	explicit, defaultEffort, supportsReasoning := orcaRouterReasoningMeta(entry)
+	base := entry.openRouterModel
+	base.Reasoning = nil
+	model := openRouterCatwalkModel(base)
 	model.ContextWindow = cmp.Or(model.ContextWindow, int64(200_000))
-	if slices.Contains(entry.SupportedParameters, "reasoning") || slices.Contains(entry.SupportedParameters, "reasoning_effort") {
-		model.Reasoning = catwalk.Reasoning{
-			Thinking:           catwalk.ThinkingToggleable,
-			EffortLevels:       catwalk.NewEffortLevels(orcaRouterEfforts...),
-			DefaultEffortLevel: "medium",
-		}
-	}
+	model.Reasoning = resolveDynamicReasoning(
+		explicit,
+		defaultEffort,
+		false,
+		supportsReasoning,
+		supportsReasoning,
+		entry.ID,
+		model.Name,
+		effortIdx,
+	)
 	return model
 }

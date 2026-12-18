@@ -157,6 +157,7 @@ func (c *Config) configureProvidersCached(ctx context.Context, env env.Env, reso
 
 	s.dropVendorWords()
 	s.applyLivePrices()
+	s.applyLiveEfforts()
 
 	return s.pending, s.cached, nil
 }

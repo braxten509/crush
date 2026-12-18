@@ -22,6 +22,11 @@ const openRouterMaxTokens = 32_000
 // supported_efforts takes them all.
 var openRouterEfforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 
+type openRouterReasoning struct {
+	SupportedEfforts []string `json:"supported_efforts"`
+	DefaultEffort    string   `json:"default_effort"`
+}
+
 type openRouterModel struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
@@ -40,10 +45,7 @@ type openRouterModel struct {
 	} `json:"top_provider"`
 	SupportedParameters []string `json:"supported_parameters"`
 	// Reasoning is the model's effort choice; nil when it offers none.
-	Reasoning *struct {
-		SupportedEfforts []string `json:"supported_efforts"`
-		DefaultEffort    string   `json:"default_effort"`
-	} `json:"reasoning"`
+	Reasoning *openRouterReasoning `json:"reasoning"`
 }
 
 // OpenRouterCatalog lists the models the OpenRouter account may use: its

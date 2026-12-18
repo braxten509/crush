@@ -42,10 +42,15 @@ func (b *Backend) RefreshProviders(ctx context.Context) proto.ProvidersRefresh {
 	if err := config.ReloadModelCatalog(); err != nil {
 		slog.Warn("Failed to reload the provider catalog", "error", err)
 	}
+	syncedEfforts := false
 	for _, ws := range b.workspaces.Seq2() {
 		if ws.Cfg == nil {
 			continue
 		}
+		if err := ws.Cfg.SyncLiveEfforts(ctx, !syncedEfforts); err != nil {
+			slog.Warn("Failed to refresh live model effort levels", "workspace", ws.ID, "error", err)
+		}
+		syncedEfforts = true
 		if err := ws.Cfg.ReloadFromDisk(ctx); err != nil {
 			slog.Warn("Failed to reload config after a provider refresh", "workspace", ws.ID, "error", err)
 		}
